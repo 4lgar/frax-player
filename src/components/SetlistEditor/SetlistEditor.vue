@@ -80,6 +80,14 @@ export interface SetlistEditorProps {
   colors?: Partial<SetlistEditorColors>
   /** Read-only: no editing, the timeline can still be explored. */
   disabled?: boolean
+  /** Toolbar title. */
+  title?: string
+  /** Name of one item ("Set"): "+ Set" button and default names of new items ("Set 3"). */
+  itemLabel?: string
+  /** Index of the selected set in `modelValue` (v-model:selected), `null` for none. */
+  selected?: number | null
+  /** Shows the inspector under the timeline; off when the parent edits the selected set itself. */
+  inspector?: boolean
 }
 
 const props = withDefaults(defineProps<SetlistEditorProps>(), {
@@ -98,6 +106,10 @@ const props = withDefaults(defineProps<SetlistEditorProps>(), {
   fontFamily: FRAX_THEME.fontFamily,
   colors: () => ({}),
   disabled: false,
+  title: 'Setlist',
+  itemLabel: 'Set',
+  selected: null,
+  inspector: true,
 })
 
 const emit = defineEmits<{
@@ -112,6 +124,8 @@ const emit = defineEmits<{
   save: [setlist: Artist[]]
   /** Close button: the parent discards the draft (or asks). */
   cancel: []
+  /** Selection changed (click on a set, new set, delete, Escape…). */
+  'update:selected': [index: number | null]
 }>()
 
 const theme = computed<SetlistEditorColors>(() => ({ ...DEFAULT_COLORS, ...props.colors }))
@@ -184,7 +198,12 @@ function onWheel(e: WheelEvent) {
 }
 
 // ---------------------------------------------------------------- editing (controlled, with undo)
-const selected = ref<number | null>(null)
+const selected = ref<number | null>(props.selected)
+watch(
+  () => props.selected,
+  (v) => (selected.value = v),
+)
+watch(selected, (v) => v !== props.selected && emit('update:selected', v))
 const sets = computed(() => props.modelValue)
 const current = computed(() => (selected.value === null ? undefined : sets.value[selected.value]))
 watch(
@@ -229,7 +248,7 @@ function redo() {
 function addSetAt(t: number) {
   const start = Math.min(Math.max(0, Math.round(t)), Math.max(0, duration.value - 1))
   const set: Artist = {
-    name: `Set ${sets.value.length + 1}`,
+    name: `${props.itemLabel} ${sets.value.length + 1}`,
     start,
     end: defaultEnd(sets.value, start, duration.value),
     color: nextColor(sets.value, props.palette),
@@ -352,7 +371,7 @@ function onPointerMove(e: PointerEvent) {
     if (m.index === null) {
       m.index = sets.value.length
       selected.value = m.index
-      emit('update:modelValue', [...sets.value, { name: `Set ${m.index + 1}`, ...span, color: nextColor(sets.value, props.palette) }])
+      emit('update:modelValue', [...sets.value, { name: `${props.itemLabel} ${m.index + 1}`, ...span, color: nextColor(sets.value, props.palette) }])
     } else emit('update:modelValue', updateSet(sets.value, m.index, span))
   }
 }
@@ -600,7 +619,7 @@ defineExpose({ zoomTo, centerOn, showAll, undo, redo, addSetAt })
 <template>
   <div ref="rootRef" class="se" :class="{ 'se--disabled': disabled }" :style="cssVars" tabindex="-1" @keydown="onKey">
     <header class="se-bar">
-      <span class="se-title">Setlist</span>
+      <span class="se-title">{{ title }}</span>
       <button
         type="button"
         class="se-btn se-play"
@@ -616,7 +635,7 @@ defineExpose({ zoomTo, centerOn, showAll, undo, redo, addSetAt })
       </button>
       <span class="se-clock">{{ dayOf(timestamp) }} {{ clockOf(timestamp) }}</span>
       <span class="se-sep" />
-      <button type="button" class="se-btn" :disabled="disabled" title="Nouveau set à la position de lecture (I)" @click="addSetAt(timestamp)">+ Set</button>
+      <button type="button" class="se-btn" :disabled="disabled" title="Nouveau à la position de lecture (I)" @click="addSetAt(timestamp)">+ {{ itemLabel }}</button>
       <button type="button" class="se-btn" :disabled="disabled || !history.undo" title="Annuler (Ctrl+Z)" @click="undo">↶</button>
       <button type="button" class="se-btn" :disabled="disabled || !history.redo" title="Rétablir (Ctrl+Maj+Z)" @click="redo">↷</button>
       <span class="se-sep" />
@@ -698,7 +717,7 @@ defineExpose({ zoomTo, centerOn, showAll, undo, redo, addSetAt })
       <span class="se-overview-playhead" :style="{ left: pct(timestamp) }" />
     </div>
 
-    <footer v-if="current" class="se-inspector">
+    <footer v-if="current && inspector" class="se-inspector">
       <label class="se-field se-field--name">
         <span>Nom</span>
         <input
@@ -762,7 +781,7 @@ defineExpose({ zoomTo, centerOn, showAll, undo, redo, addSetAt })
       <span class="se-grow" />
       <button type="button" class="se-btn se-btn--danger" :disabled="disabled" @click="deleteSelected">Supprimer</button>
     </footer>
-    <footer v-else class="se-inspector se-hint">
+    <footer v-else-if="inspector" class="se-inspector se-hint">
       Glisser sur la bande des sets pour en créer un · glisser un set ou ses bords pour le placer · clic sur le spectre : écouter ·
       molette : zoom · I / O : in / out à la position de lecture · Alt : sans aimantation
     </footer>

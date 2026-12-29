@@ -1,6 +1,6 @@
 # FRAX player: client (vite build) + server (Fastify) in one image.
 #   docker build -t frax-player .
-#   docker run -p 3000:3000 -v /path/to/flacs:/audio:ro -v /path/to/data:/data frax-player
+#   docker run -p 3000:3000 -e DATABASE_URL=mariadb://… -v /path/to/flacs:/audio:ro -v /path/to/data:/data frax-player
 
 # ---- build: type-check + client bundle
 FROM node:24-alpine AS build
@@ -29,7 +29,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY server ./server
 COPY --from=build /app/dist ./dist
-# Missing setlist = empty; the server writes it (and the cache) in /data.
+# /data: spectrum cache, and the legacy setlist.json imported once into the database.
 RUN mkdir -p /data && chown node:node /data
 VOLUME ["/audio", "/data"]
 EXPOSE 3000

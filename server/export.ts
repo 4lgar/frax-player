@@ -9,6 +9,7 @@
  */
 import { spawn } from 'node:child_process'
 import { PassThrough, Transform, type Readable, type TransformCallback } from 'node:stream'
+import { muteFilter, MUTE_FADE_SEC, type SampleRange } from './audio.ts'
 
 export type ExportMode = 'line' | 'mix'
 
@@ -18,6 +19,8 @@ export interface ExportInput {
   gain: number
   /** Samples of this track from `from` (already clamped to its length). */
   frames: number
+  /** Silenced parts (redactions), in samples relative to `from`. */
+  mute?: SampleRange[]
 }
 
 export interface ExportJob {
@@ -38,7 +41,8 @@ export function exportArgs(job: ExportJob): string[] {
   for (const i of job.inputs) args.push('-ss', seek, '-i', i.file)
   const chains = job.inputs.map((i, k) => {
     const gain = i.gain === 1 ? '' : `,volume=${i.gain.toFixed(6)}:precision=float`
-    return `[${k}:a]atrim=end_sample=${i.frames},aformat=channel_layouts=stereo${gain}[a${k}]`
+    const silence = muteFilter(i.mute ?? [], i.frames, MUTE_FADE_SEC * job.sampleRate)
+    return `[${k}:a]atrim=end_sample=${i.frames},aformat=channel_layouts=stereo${silence ? `,${silence}` : ''}${gain}[a${k}]`
   })
   const mix =
     job.inputs.length === 1

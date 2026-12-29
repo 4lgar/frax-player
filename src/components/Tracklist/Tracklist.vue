@@ -39,8 +39,12 @@ export interface TracklistProps {
   editable?: boolean
   /** Label of the edit button. */
   editLabel?: string
-  /** Shows a download button at the end of each row. */
-  downloadable?: boolean
+  /** Shows a download button at the end of each row; a function chooses the rows. */
+  downloadable?: boolean | ((artist: Artist) => boolean)
+  /** Rows shown as locked (dimmed, with a padlock): e.g. sets the listener has no access to. */
+  locked?: ((artist: Artist) => boolean) | null
+  /** Accessible label of the padlock. */
+  lockedLabel?: string
   /** Accessible label of the download buttons (followed by the artist name). */
   downloadLabel?: string
   /** Disables selection. */
@@ -63,6 +67,8 @@ const props = withDefaults(defineProps<TracklistProps>(), {
   editLabel: 'Éditer la setlist',
   downloadable: false,
   downloadLabel: 'Télécharger',
+  locked: null,
+  lockedLabel: 'Accès restreint',
   disabled: false,
 })
 
@@ -96,6 +102,9 @@ const cfg = computed(() => tracklistConfig(props.startDate, props.utcOffsetMinut
 const groups = computed(() => groupByDay(props.artists, cfg.value, props.locale))
 const currentArtist = computed(() => artistAt(sortArtists(props.artists), props.timestamp))
 const time = (ts: number) => timeLabel(ts, cfg.value, props.locale)
+const canDownload = (a: Artist) => (typeof props.downloadable === 'function' ? props.downloadable(a) : props.downloadable)
+const isLocked = (a: Artist) => props.locked?.(a) ?? false
+const anyDownload = computed(() => props.artists.some(canDownload))
 
 function select(a: Artist) {
   if (!props.disabled) emit('select', a)
@@ -136,7 +145,7 @@ defineExpose({ scrollToActive })
           <button
             type="button"
             class="tl-artist"
-            :class="{ 'tl-artist--active': a === currentArtist }"
+            :class="{ 'tl-artist--active': a === currentArtist, 'tl-artist--locked': isLocked(a) }"
             :disabled="disabled"
             @click="select(a)"
             @pointerenter="emit('highlight', a)"
@@ -154,11 +163,15 @@ defineExpose({ scrollToActive })
               <span class="tl-artist-time">{{ time(a.start) }}</span>
               <span v-if="a.color" class="tl-swatch" :style="{ background: a.color }" />
               <span class="tl-artist-name">{{ a.name }}</span>
+              <svg v-if="isLocked(a)" class="tl-lock" viewBox="0 0 16 16" width="12" height="12" role="img" :aria-label="lockedLabel">
+                <title>{{ lockedLabel }}</title>
+                <path d="M4.5 7.5V5a3.5 3.5 0 0 1 7 0v2.5M3 7.5h10v7H3z" />
+              </svg>
               <span v-if="a === currentArtist" class="tl-artist-bar" :style="{ width: `${progressOf(a, timestamp) * 100}%` }" />
             </slot>
           </button>
           <button
-            v-if="downloadable"
+            v-if="canDownload(a)"
             type="button"
             class="tl-download"
             :aria-label="`${downloadLabel} ${a.name}`"
@@ -169,6 +182,8 @@ defineExpose({ scrollToActive })
               <path d="M8 2v8M4.5 6.5L8 10l3.5-3.5M3 13.5h10" />
             </svg>
           </button>
+          <!-- keeps the rows aligned when only some of them can be downloaded -->
+          <span v-else-if="anyDownload" class="tl-download tl-download--none" aria-hidden="true" />
         </div>
       </section>
     </div>
@@ -290,6 +305,20 @@ defineExpose({ scrollToActive })
 .tl-artist-name {
   font-weight: 700;
 }
+.tl-artist--locked .tl-artist-name {
+  color: var(--tl-muted);
+}
+.tl-artist--locked.tl-artist--active .tl-artist-name {
+  color: var(--tl-face);
+}
+.tl-lock {
+  flex: none;
+  align-self: center;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  opacity: 0.8;
+}
 .tl-swatch {
   flex: none;
   align-self: center;
@@ -317,6 +346,9 @@ defineExpose({ scrollToActive })
   stroke: currentColor;
   stroke-width: 1.6;
   stroke-linecap: square;
+}
+.tl-download--none {
+  pointer-events: none;
 }
 .tl-download:hover,
 .tl-download:focus-visible {

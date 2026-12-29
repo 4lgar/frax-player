@@ -1,16 +1,49 @@
-# docker compose up -d   →   http://localhost:3000
+# Variables come from .env (see .env.example).
+#   docker compose up -d db        MariaDB alone, for `npm run dev` on the host (port DB_PORT on 127.0.0.1)
+#   docker compose up -d           MariaDB + the player   →   http://localhost:3000
 services:
+  db:
+    image: mariadb:10.11.19
+    environment:
+      MARIADB_DATABASE: frax
+      MARIADB_USER: frax
+      MARIADB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set DB_ROOT_PASSWORD in .env}
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--default-time-zone=+00:00"]
+    ports:
+      - "127.0.0.1:${DB_PORT:-3306}:3306"
+    volumes:
+      - db-data:/var/lib/mysql
+      # first start only: also creates frax_test, the database of the server tests
+      - ./docker/mariadb/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
   player:
     build: .
+    profiles: [app]
     ports:
       - "3000:3000"
     environment:
       AMBIANCE_FILE: ambiance.flac
       LINE_FILE: line.flac
       START_DATE: "2025-08-08T16:30:00+02:00"
+      DATABASE_URL: mariadb://frax:${DB_PASSWORD}@db:3306/frax
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     volumes:
       # folder holding the two FLAC exports of timeline-editor
       - "/Volumes/My Passport/frax export/v2 drift corrected:/audio:ro"
-      # setlist.json (starts as [])
+      # cache of the spectra; setlist.json there is imported into the database once
       - ./data:/data
+    depends_on:
+      db:
+        condition: service_healthy
     restart: unless-stopped
+
+volumes:
+  db-data:

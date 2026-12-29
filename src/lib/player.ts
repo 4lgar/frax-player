@@ -6,7 +6,7 @@
  * The mix goes out through an <audio> element rather than straight to the speakers: mobile browsers
  * treat it as media playback and keep it running with the screen locked.
  */
-import { sliceUrl, type SliceFormat, type TrackInfo } from './api'
+import { sliceUrl, type SliceFormat, type StreamTrack } from './api'
 
 const FIRST_CHUNK_SEC = 2
 const CHUNK_SEC = 6
@@ -17,7 +17,7 @@ const START_LEAD_SEC = 0.1
 const RETRIES = 2
 
 interface TrackState {
-  track: TrackInfo
+  track: StreamTrack
   gain: GainNode
   /** Next sample to request. */
   cursor: number
@@ -40,14 +40,28 @@ export class StreamPlayer {
   private startPos = 0
   private startCtx: number | undefined
   private readonly sampleRate: number
-  private readonly tracks: TrackInfo[]
+  private readonly tracks: StreamTrack[]
   playing = false
   /** Called when `playing` or `buffering` change. */
   onChange: (() => void) | undefined
 
-  constructor(sampleRate: number, tracks: TrackInfo[]) {
+  /** `tracks`: the ones this listener may hear (with their access keys). */
+  constructor(sampleRate: number, tracks: StreamTrack[]) {
     this.sampleRate = sampleRate
     this.tracks = tracks
+  }
+
+  /** Names of the streamed tracks. */
+  get trackNames(): string[] {
+    return this.tracks.map((t) => t.name)
+  }
+
+  /**
+   * New access keys (what the listener hears changed: setlist, grants, redactions). Slices
+   * already scheduled keep playing; the next ones are fetched under the new key.
+   */
+  setKeys(keys: Record<string, string>): void {
+    for (const t of this.tracks) if (keys[t.name] !== undefined) t.key = keys[t.name]!
   }
 
   /** True between play/seek and the first sample, and while the browser holds the audio back. */
@@ -218,7 +232,7 @@ export class StreamPlayer {
   }
 
   /** Fetches and decodes a slice; falls back to WAV once if FLAC cannot be decoded. Undefined if cancelled. */
-  private async load(track: TrackInfo, from: number, frames: number): Promise<AudioBuffer | undefined> {
+  private async load(track: StreamTrack, from: number, frames: number): Promise<AudioBuffer | undefined> {
     const signal = this.abort.signal
     for (let attempt = 0; ; attempt++) {
       const format = this.format

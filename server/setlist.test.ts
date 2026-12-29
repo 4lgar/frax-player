@@ -1,10 +1,7 @@
 // @vitest-environment node
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { loadConfig, offsetOf } from './config.ts'
-import { parseSetlist, setlistReader } from './setlist.ts'
+import { parseSetlist } from './setlist.ts'
 
 const START = '2025-08-08T16:30:00+02:00'
 
@@ -31,22 +28,6 @@ describe('parseSetlist', () => {
     expect(() => parseSetlist([{ name: 'a', start: 0, end: 1 }, { name: 'b', start: 5, end: 5 }], START)).toThrow(
       'setlist[1] ends before it starts',
     )
-  })
-})
-
-describe('setlistReader', () => {
-  it('treats a missing or empty file as an empty setlist, and follows changes', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'frax-setlist-'))
-    const file = join(dir, 'setlist.json')
-    const read = setlistReader(file, START)
-    expect(await read()).toEqual([])
-    writeFileSync(file, '')
-    expect(await read()).toEqual([])
-    writeFileSync(file, JSON.stringify([{ name: 'A', start: 0, end: 60 }]))
-    // mtime resolution: make sure the change is seen as one
-    const { utimesSync } = await import('node:fs')
-    utimesSync(file, new Date(), new Date(Date.now() + 2000))
-    expect(await read()).toEqual([{ name: 'A', start: 0, end: 60 }])
   })
 })
 

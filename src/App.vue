@@ -1,36 +1,53 @@
 <script setup lang="ts">
 /**
  * The FRAX player page: one ClockTransport driving the stream of the two tracks.
- * - crown → tracklist slot: the setlist (Tracklist), whose button opens the SetlistEditor pop-over;
+ * - crown → tracklist slot: the setlist (Tracklist); sets the listener cannot hear are locked;
  * - pusher at 2 o'clock → drawer slot: play / pause button + track volumes (VolumeControl);
+ * - pusher at 4 o'clock → panel slot: the account (login / logout, password, "Portail admin");
  * - space bar → play / pause;
  * - download button of a set → export pop-over (line alone, or the mix at the current volumes).
+ * What is heard depends on the session (see server/access.ts): the server silences the rest, the
+ * page only streams the tracks it may (no ambiance for anonymous visitors: its fader is hidden).
  */
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import AccountPanel from '@/account/AccountPanel.vue'
+import AdminPortal from '@/admin/AdminPortal.vue'
 import ClockTransport from '@/components/ClockTransport/ClockTransport.vue'
 import type { Artist } from '@/components/ClockTransport/types'
 import { timeLabel, tracklistConfig } from '@/components/Tracklist/tracklistLogic'
-import SetlistEditor from '@/components/SetlistEditor/SetlistEditor.vue'
 import Tracklist from '@/components/Tracklist/Tracklist.vue'
 import VolumeControl from '@/components/VolumeControl/VolumeControl.vue'
 import type { VolumeChannel, Volumes } from '@/components/VolumeControl/types'
 import { dbToGain, formatDb } from '@/components/VolumeControl/volumeControlLogic'
-import { exportUrl, fetchConfig, fetchSetlist, HttpError, saveSetlist, spectrumLoader, type ExportMode, type PlayerConfig } from '@/lib/api'
+import {
+  exportUrl,
+  fetchConfig,
+  fetchSession,
+  fetchSetlist,
+  hasRole,
+  type ExportMode,
+  type PlayerConfig,
+  type PlayerSet,
+  type Session,
+  type StreamTrack,
+} from '@/lib/api'
 import { StreamPlayer } from '@/lib/player'
 import { loadVolumes, saveVolumes } from '@/lib/volumes'
 
-const CHANNELS: VolumeChannel[] = [
+const ALL_CHANNELS: VolumeChannel[] = [
   { id: 'ambiance', label: 'Ambiance' },
   { id: 'line', label: 'Line' },
 ]
 /** Bottom of the faders: silence. */
 const VOLUME_MIN_DB = -40
-/** The setlist file can change in its volume: re-read it now and then. */
+/** The setlist and the access can change: re-read them now and then. */
 const SETLIST_REFRESH_MS = 5 * 60_000
 
 const config = shallowRef<PlayerConfig | null>(null)
+const session = shallowRef<Session>({ user: null, tracks: [] })
+const user = computed(() => session.value.user)
 const error = ref('')
-const artists = ref<Artist[]>([])
+const artists = ref<PlayerSet[]>([])
 const timestamp = ref(0)
 const playing = ref(false)
 const buffering = ref(false)
@@ -58,22 +75,63 @@ async function loadSetlist() {
   }
 }
 
+/** Tracks this listener may hear, with their access keys. */
+function streamTracks(cfg: PlayerConfig, s: Session): StreamTrack[] {
+  return cfg.tracks.flatMap((t) => {
+    const a = s.tracks.find((x) => x.name === t.name)
+    return a && a.access !== 'none' ? [{ ...t, key: a.key }] : []
+  })
+}
+const access = (track: string) => session.value.tracks.find((t) => t.name === track)?.access ?? 'none'
+/** Faders of the streamed tracks only: no ambiance fader for anonymous visitors. */
+const CHANNELS = computed(() => ALL_CHANNELS.filter((c) => access(c.id) !== 'none'))
+
+/** (Re)creates the player for the tracks of the session, keeping the position and the play state. */
+function setupPlayer(cfg: PlayerConfig) {
+  const wasPlaying = player?.playing ?? false
+  const at = player ? player.currentTime() : timestamp.value
+  player?.dispose()
+  player = new StreamPlayer(cfg.sampleRate, streamTracks(cfg, session.value))
+  player.onChange = () => {
+    playing.value = player!.playing
+    buffering.value = player!.buffering
+  }
+  applyVolumes(volumes.value)
+  playing.value = buffering.value = false
+  if (wasPlaying) player.play(at)
+}
+
+/** Applies a session (login, logout, refresh): the player follows when the streamed tracks change. */
+function applySession(s: Session) {
+  const before = session.value
+  session.value = s
+  if (!config.value) return
+  const names = streamTracks(config.value, s).map((t) => t.name)
+  if (!player || names.join() !== player.trackNames.join()) setupPlayer(config.value)
+  else player.setKeys(Object.fromEntries(s.tracks.map((t) => [t.name, t.key])))
+  if (before.user?.id !== s.user?.id || before.user?.role !== s.user?.role) void loadSetlist()
+}
+async function refresh() {
+  void loadSetlist()
+  try {
+    applySession(await fetchSession())
+  } catch (err) {
+    console.error('[session]', err)
+  }
+}
+
 let setlistTimer: number | undefined
 onMounted(async () => {
   window.addEventListener('resize', onResize)
   window.addEventListener('keydown', onGlobalKey)
   document.addEventListener('visibilitychange', onVisible)
-  setlistTimer = window.setInterval(loadSetlist, SETLIST_REFRESH_MS)
+  setlistTimer = window.setInterval(refresh, SETLIST_REFRESH_MS)
   void loadSetlist()
   try {
-    const cfg = await fetchConfig()
-    player = new StreamPlayer(cfg.sampleRate, cfg.tracks)
-    player.onChange = () => {
-      playing.value = player!.playing
-      buffering.value = player!.buffering
-    }
-    applyVolumes(volumes.value)
+    const [cfg, s] = await Promise.all([fetchConfig(), fetchSession()])
+    session.value = s
     config.value = cfg
+    setupPlayer(cfg)
     autoplay()
   } catch (err) {
     error.value = (err as Error).message
@@ -90,7 +148,7 @@ onBeforeUnmount(() => {
 })
 function onVisible() {
   if (document.visibilityState !== 'visible') return
-  void loadSetlist()
+  void refresh()
   // back from a phone call / the lock screen: the browser may have suspended the audio
   if (!player?.playing || !player.suspended) return
   player.resume()
@@ -179,67 +237,12 @@ function onGlobalKey(e: KeyboardEvent) {
   setPlaying(!playing.value)
 }
 
-// ---------------------------------------------------------------- setlist editor (pop-over)
-const TOKEN_KEY = 'frax-player:setlist-token'
-const dialogRef = ref<HTMLDialogElement | null>(null)
-const editing = ref(false)
-const draft = ref<Artist[]>([])
-const saving = ref(false)
-const editorMessage = ref('')
-const token = ref(readToken())
-const tokenRef = ref<HTMLInputElement | null>(null)
-const loadSpectrum = computed(() => (config.value ? spectrumLoader(config.value.tracks) : null))
-const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(artists.value))
-
-function readToken(): string {
-  try {
-    return localStorage.getItem(TOKEN_KEY) ?? ''
-  } catch {
-    return ''
-  }
-}
-watch(token, (t) => {
-  try {
-    localStorage.setItem(TOKEN_KEY, t)
-  } catch {
-    // not remembered: asked again next time
-  }
-})
-
-function openEditor() {
-  draft.value = artists.value.map((a) => ({ ...a }))
-  editorMessage.value = ''
-  editing.value = true
-  tracklistOpen.value = false
-  dialogRef.value?.showModal()
-}
-/** Closes the pop-over, asking first when the draft has unsaved changes. */
-function closeEditor() {
-  if (dirty.value && !window.confirm('Abandonner les modifications de la setlist ?')) return
-  dialogRef.value?.close()
-}
-function onDialogCancel(e: Event) {
-  e.preventDefault() // Escape: same as the close button
-  closeEditor()
-}
-async function onSave(list: Artist[]) {
-  saving.value = true
-  editorMessage.value = ''
-  try {
-    artists.value = await saveSetlist(list, token.value)
-    draft.value = artists.value.map((a) => ({ ...a }))
-    editorMessage.value = 'Enregistré'
-  } catch (err) {
-    editorMessage.value = (err as Error).message
-    if (err instanceof HttpError && err.status === 401) {
-      editorMessage.value = token.value ? 'Jeton refusé' : 'Jeton requis'
-      tokenRef.value?.focus()
-    }
-  } finally {
-    saving.value = false
-  }
-}
-/** Seeks from the editor: the clock follows even when paused. */
+// ---------------------------------------------------------------- account, admin portal
+/** Account panel in the watch (pusher at 4 o'clock). */
+const accountOpen = ref(false)
+const portalRef = ref<InstanceType<typeof AdminPortal> | null>(null)
+const isModerator = computed(() => hasRole(user.value, 'moderator'))
+/** Seeks from the portal's timelines: the clock follows even when paused. */
 function onEditorSeek(ts: number) {
   timestamp.value = ts
   onSeek(ts)
@@ -249,12 +252,14 @@ function onEditorSeek(ts: number) {
 /** Rough FLAC bitrate of a stereo live recording (bytes / s), for the size shown before downloading. */
 const FLAC_BYTES_PER_SECOND = 0.85e6 / 8
 const exportRef = ref<HTMLDialogElement | null>(null)
-const exportSet = ref<Artist | null>(null)
+const exportSet = ref<PlayerSet | null>(null)
+/** The mix needs the ambiance; users get it with its redactions. */
+const canMix = computed(() => access('ambiance') !== 'none')
 const exportMode = ref<ExportMode>('line')
-const exportGains = computed(() => Object.fromEntries(CHANNELS.map((c) => [c.id, dbToGain(volumes.value[c.id] ?? 0, VOLUME_MIN_DB)])))
+const exportGains = computed(() => Object.fromEntries(CHANNELS.value.map((c) => [c.id, dbToGain(volumes.value[c.id] ?? 0, VOLUME_MIN_DB)])))
 const exportSilent = computed(() => exportMode.value === 'mix' && Object.values(exportGains.value).every((g) => g === 0))
 const exportHref = computed(() => (exportSet.value ? exportUrl(exportSet.value, exportMode.value, exportGains.value) : ''))
-const mixLevels = computed(() => CHANNELS.map((c) => `${c.label} ${formatDb(volumes.value[c.id] ?? 0, VOLUME_MIN_DB)}`).join(' · '))
+const mixLevels = computed(() => CHANNELS.value.map((c) => `${c.label} ${formatDb(volumes.value[c.id] ?? 0, VOLUME_MIN_DB)}`).join(' · '))
 const exportInfo = computed(() => {
   const set = exportSet.value
   if (!set || !config.value) return null
@@ -271,7 +276,8 @@ const exportInfo = computed(() => {
   }
 })
 function openExport(set: Artist) {
-  exportSet.value = set
+  exportSet.value = set as PlayerSet
+  if (!canMix.value) exportMode.value = 'line'
   exportRef.value?.showModal()
 }
 function closeExport() {
@@ -280,7 +286,7 @@ function closeExport() {
 
 // ---------------------------------------------------------------- volumes
 function applyVolumes(v: Volumes) {
-  for (const c of CHANNELS) player?.setGain(c.id, dbToGain(v[c.id] ?? 0, VOLUME_MIN_DB))
+  for (const c of ALL_CHANNELS) player?.setGain(c.id, dbToGain(v[c.id] ?? 0, VOLUME_MIN_DB))
 }
 watch(volumes, (v) => {
   applyVolumes(v)
@@ -307,6 +313,9 @@ watch(volumes, (v) => {
         :hour-cycle="12"
         :play-pusher="false"
         :play-indicator="false"
+        panel-pusher
+        panel-label="Compte"
+        v-model:panel-open="accountOpen"
         @update:playing="setPlaying"
         @seek="onSeek"
         @drag-start="dragging = true"
@@ -316,10 +325,10 @@ watch(volumes, (v) => {
           <Tracklist
             v-bind="s.bind"
             empty-label="Setlist à venir"
-            editable
-            downloadable
+            :downloadable="(a) => (a as PlayerSet).canDownload"
+            :locked="(a) => !(a as PlayerSet).canListen"
+            :locked-label="user ? 'Set non ouvert à votre compte' : 'Connectez-vous pour écouter ce set'"
             download-label="Télécharger le set"
-            @edit="openEditor"
             @download="openExport"
           />
         </template>
@@ -341,33 +350,25 @@ watch(volumes, (v) => {
             <VolumeControl v-model="volumes" class="volumes" :channels="CHANNELS" :min="VOLUME_MIN_DB" />
           </div>
         </template>
+        <template #panel>
+          <AccountPanel :user="user" @session="applySession" @portal="portalRef?.open()" />
+        </template>
       </ClockTransport>
     </div>
 
-    <dialog ref="dialogRef" class="editor" aria-label="Éditer la setlist" @cancel="onDialogCancel" @close="editing = false">
-      <template v-if="editing && config">
-        <SetlistEditor
-          v-model="draft"
-          :start-date="config.startDate"
-          :end-date="endDate"
-          :utc-offset-minutes="config.utcOffsetMinutes"
-          :timestamp="timestamp"
-          :playing="playing"
-          :load-spectrum="loadSpectrum"
-          :dirty="dirty"
-          :saving="saving"
-          :message="editorMessage"
-          @update:playing="setPlaying"
-          @seek="onEditorSeek"
-          @save="onSave"
-          @cancel="closeEditor"
-        />
-        <label v-if="config.setlistAuth === 'token'" class="token">
-          Jeton d'édition
-          <input ref="tokenRef" v-model.trim="token" type="password" autocomplete="off" />
-        </label>
-      </template>
-    </dialog>
+    <AdminPortal
+      v-if="user && isModerator && config"
+      :key="user.id"
+      ref="portalRef"
+      :user="user"
+      :config="config"
+      :end-date="endDate"
+      :timestamp="timestamp"
+      :playing="playing"
+      @seek="onEditorSeek"
+      @update:playing="setPlaying"
+      @changed="refresh"
+    />
 
     <dialog ref="exportRef" class="export" aria-labelledby="export-title" @close="exportSet = null">
       <form v-if="exportSet && exportInfo" method="dialog">
@@ -383,10 +384,12 @@ watch(volumes, (v) => {
             <span class="export-mode-title">Line</span>
             <span class="export-mode-text">La sortie de la table, telle qu'enregistrée.</span>
           </label>
-          <label class="export-mode" :class="{ 'export-mode--on': exportMode === 'mix' }">
+          <label v-if="canMix" class="export-mode" :class="{ 'export-mode--on': exportMode === 'mix' }">
             <input v-model="exportMode" type="radio" name="export-mode" value="mix" />
             <span class="export-mode-title">Mix d'écoute</span>
-            <span class="export-mode-text">Ambiance et line mélangées comme vous les entendez, aux niveaux du tiroir.</span>
+            <span class="export-mode-text">
+              Ambiance et line mélangées comme vous les entendez, aux niveaux du tiroir<template v-if="access('ambiance') === 'partial'"> (parties caviardées de l'ambiance en silence)</template>.
+            </span>
             <span class="export-mode-levels">{{ mixLevels }}</span>
           </label>
         </fieldset>
@@ -482,42 +485,6 @@ watch(volumes, (v) => {
 .volumes {
   flex: 1;
   min-width: 0;
-}
-/* setlist editor pop-over: nearly the full width, the timeline needs it */
-.editor {
-  width: min(1600px, calc(100vw - 32px));
-  max-width: none;
-  max-height: calc(100dvh - 32px);
-  padding: 0;
-  overflow: auto;
-  border: 1.5px solid var(--muted);
-  border-radius: 4px;
-  background: var(--bg);
-  color: var(--text);
-}
-.editor::backdrop {
-  background: rgb(0 0 0 / 0.75);
-}
-.token {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  padding: 8px 12px 10px;
-  color: var(--muted);
-  font-size: 13px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-.token input {
-  width: 220px;
-  height: 26px;
-  padding: 0 8px;
-  border: 1.5px solid var(--muted);
-  border-radius: 2px;
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-  letter-spacing: normal;
 }
 .export {
   width: min(420px, calc(100vw - 32px));

@@ -64,6 +64,9 @@ Le timestamp est exprimé en **secondes depuis `startDate`**. Il est toujours bo
 | `playing` | `boolean` | `false` | État de lecture (`v-model:playing`), basculé par le poussoir à 4 h et la barre d'espace |
 | `playPusher` | `boolean` | `true` | Affiche le poussoir à 4 h |
 | `playIndicator` | `boolean` | `true` | Grave l'état de lecture (▶ / ❚❚) sous « FRAX » sur le cadran |
+| `panelPusher` | `boolean` | `false` | Affiche à 4 h, **à la place** du poussoir lecture, un poussoir qui montre le slot `panel` dans le cadran |
+| `panelOpen` | `boolean` | `false` | Panneau affiché (`v-model:panelOpen`). Le panneau et la tracklist partagent la place : ouvrir l'un ferme l'autre |
+| `panelLabel` | `string` | `'Ouvrir le panneau'` | `aria-label` du poussoir du panneau |
 | `disabled` | `boolean` | `false` | Désactive le drag, le clavier, la lecture et la sélection d'artiste |
 
 ## Events
@@ -77,6 +80,7 @@ Le timestamp est exprimé en **secondes depuis `startDate`**. Il est toujours bo
 | `artist-select` | `artist: Artist` | Artiste choisi dans la tracklist, avant l'animation |
 | `update:tracklistOpen` | `open: boolean` | Clic sur la couronne, ou sélection d'un artiste si `closeOnSelect` |
 | `update:drawerOpen` | `open: boolean` | Clic sur le poussoir à 2 h |
+| `update:panelOpen` | `open: boolean` | Clic sur le poussoir du panneau (`panelPusher`), ou fermeture par la couronne |
 | `update:playing` | `playing: boolean` | Clic sur le poussoir à 4 h, ou barre d'espace sur le cadran. Émis dans le handler du clic : le parent peut y démarrer l'audio (politique d'autoplay) |
 | `intro-end` | — | Fin de l'intro |
 
@@ -87,6 +91,7 @@ Pour le lecteur audio : écouter `seek` pour déplacer la lecture, `update:playi
 | Slot | Scope | Description |
 | --- | --- | --- |
 | `tracklist` | `TracklistSlotScope` : `{ artists, timestamp, currentArtist, startDate, utcOffsetMinutes, locale, disabled, select(artist), highlight(artist \| null), close(), bind }` | Contenu affiché dans le cadran quand la couronne est tirée. Défaut : `<Tracklist v-bind="bind" />`. `select` anime les aiguilles jusqu'au set puis émet `seek` ; `highlight` fait ressortir son segment sur la couronne des jours ; `bind` regroupe les props et listeners prêts pour un `Tracklist` |
+| `panel` | `{ close }` | Contenu du cadran quand le poussoir du panneau est enfoncé (`panelPusher`), au même endroit que la tracklist. Par ex. un compte (connexion, déconnexion) |
 | `drawer` | `DrawerSlotScope` : `{ timestamp, label, elapsed, total, artist, playing }` | Contenu du tiroir. Défaut : `<ClockReadout v-bind="scope" />`. Par ex. `ClockReadout` + `VolumeControl` |
 
 Les deux slots acceptent n'importe quel contenu : `Tracklist` et `VolumeControl` remplissent leur conteneur et fonctionnent dans l'un comme dans l'autre (voir le playground, groupe « Slots »).
@@ -106,7 +111,7 @@ Les deux slots acceptent n'importe quel contenu : `Tracklist` et `VolumeControl`
 - **Clavier** (le SVG a `role="slider"`) : ←/→ ±1 min, ↑/↓ ±1 h, PageUp/PageDown ±1 jour, Maj ×10, Home/End pour les bornes, Espace = lecture / pause.
 - **Couronne des jours** (le bord du cadran) : un secteur par jour calendaire couvert par `[startDate, endDate]`. Les zones hors enregistrement sont hachurées, les sets sont dessinés en segments gris, l'artiste courant en couleur `accent`. Un set qui a une `color` peint son segment de la bande dans sa couleur (plus large, et encore plus pour le set en cours). L'aiguille des jours (fine, terminée par un losange) s'arrête au milieu de la couronne, y compris dans les coins. Le losange contient un indicateur jour/nuit (soleil ou lune selon `daylight`), qui reste toujours droit et passe de l'un à l'autre en fondu.
 - **Aiguilles en noir et blanc** : on les distingue par leur forme. Heure : courte et épaisse. Minute : longue et moyenne. Seconde : fil avec contrepoids et anneau. Jour : fil avec un losange sur la couronne, qui contient le soleil ou la lune.
-- **Couronne et poussoirs** : rien n'indique visuellement leur rôle, c'est volontaire (la DA invite à chercher par soi-même). Seuls des `aria-label` le décrivent. La couronne est crantée et reste tirée tant que la tracklist est ouverte. Le poussoir à 2 h est lisse, avec une rainure, et reste enfoncé tant que le tiroir est rentré. Le poussoir à 4 h a deux rainures et reste enfoncé pendant la lecture ; l'état est aussi gravé sous « FRAX » (▶ à l'arrêt, ❚❚ en lecture, `playIndicator`).
+- **Couronne et poussoirs** : rien n'indique visuellement leur rôle, c'est volontaire (la DA invite à chercher par soi-même). Seuls des `aria-label` le décrivent. La couronne est crantée et reste tirée tant que la tracklist est ouverte. Le poussoir à 2 h est lisse, avec une rainure, et reste enfoncé tant que le tiroir est rentré. Le poussoir du panneau (`panelPusher`, à 4 h à la place du poussoir lecture) a une tête pleine et reste enfoncé tant que le panneau est affiché. Le poussoir lecture à 4 h a deux rainures et reste enfoncé pendant la lecture ; l'état est aussi gravé sous « FRAX » (▶ à l'arrêt, ❚❚ en lecture, `playIndicator`).
 - **Tiroir** : il fait partie du boîtier (même gris `ring`, rails latéraux, fenêtres noires). Il glisse depuis l'arrière du bord inférieur et prend la hauteur de son contenu. Seul le poussoir l'ouvre et le ferme. Il est toujours présent dans le DOM, avec `aria-hidden` et `inert` quand il est fermé, pour que l'animation fonctionne dans les deux sens sans que ses contrôles restent focalisables.
 - **Tracklist** : la couronne affiche le slot `tracklist` dans la zone du cadran. La couronne des jours, ses segments et l'aiguille des jours restent visibles autour. On peut toujours faire tourner l'aiguille des jours, et la liste suit. Avec le `Tracklist` par défaut : survoler ou focaliser un artiste fait ressortir son segment sur la couronne, la liste se centre sur l'artiste courant (inversé, avec sa progression), et au clic la liste se referme si `closeOnSelect`, les aiguilles s'animent jusqu'au début du set, puis `seek` est émis.
 - **Migration** depuis la version précédente : `timelineOpen` → `tracklistOpen`, `showReadout` → `drawerOpen`, `readoutPusher` → `drawerPusher` (et leurs events `update:*`) ; slot `readout` → `drawer` ; slot `artist` → slot `artist` du `Tracklist` (`<template #tracklist="s"><Tracklist v-bind="s.bind"><template #artist="…">…</template></Tracklist></template>`).

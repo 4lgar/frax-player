@@ -39,7 +39,9 @@ Le timestamp est exprimé en **secondes depuis `startDate`**.
 | `autoScroll` | `boolean` | `true` | Centre l'artiste courant au montage |
 | `editable` | `boolean` | `false` | Affiche le bouton d'édition sous la liste |
 | `editLabel` | `string` | `'Éditer la setlist'` | Libellé de ce bouton |
-| `downloadable` | `boolean` | `false` | Affiche un bouton de téléchargement (flèche) au bout de chaque ligne |
+| `downloadable` | `boolean \| (artist) => boolean` | `false` | Affiche un bouton de téléchargement (flèche) au bout de chaque ligne ; une fonction choisit les lignes (les autres gardent la place du bouton) |
+| `locked` | `(artist) => boolean \| null` | `null` | Lignes verrouillées (nom estompé + cadenas), par ex. les sets auxquels l'auditeur n'a pas accès. Elles restent cliquables |
+| `lockedLabel` | `string` | `'Accès restreint'` | Libellé accessible du cadenas |
 | `downloadLabel` | `string` | `'Télécharger'` | Libellé accessible de ces boutons (suivi du nom de l'artiste) et infobulle |
 | `fontFamily` | `string` | `FRAX_THEME.fontFamily` | Police CSS (la page hôte charge Josefin Slab) |
 | `colors` | `Partial<TracklistColors>` | `{}` | `face`, `surface` (survol), `ink`, `muted` |

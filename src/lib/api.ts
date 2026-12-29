@@ -1,8 +1,14 @@
-/** Client side of the server API (see server/app.ts). */
+/** Client side of the server API (see server/app.ts). The session cookie goes with every request (same origin). */
 import type { Artist } from '@/components/ClockTransport/types'
 import type { SpectrumLoader } from '@/components/SetlistEditor/types'
 
 export type SliceFormat = 'flac' | 'wav'
+export type Role = 'user' | 'moderator' | 'admin'
+export const ROLES: Role[] = ['user', 'moderator', 'admin']
+export const ROLE_LABELS: Record<Role, string> = { user: 'Utilisateur', moderator: 'Modérateur', admin: 'Admin' }
+
+/** Roles are nested: an admin is also a moderator and a user. */
+export const hasRole = (user: User | null | undefined, role: Role) => !!user && ROLES.indexOf(user.role) >= ROLES.indexOf(role)
 
 export interface TrackInfo {
   name: string
@@ -20,35 +26,33 @@ export interface PlayerConfig {
   /** Seconds. */
   duration: number
   tracks: TrackInfo[]
-  /** 'token': saving the setlist needs the SETLIST_TOKEN of the server. */
-  setlistAuth: 'open' | 'token'
 }
 
-async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url)
-  const body = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error((body as { error?: string }).error ?? `${url}: HTTP ${res.status}`)
-  return body as T
+export interface User {
+  id: number
+  username: string
+  displayName: string | null
+  role: Role
 }
 
-export const fetchConfig = () => getJson<PlayerConfig>('/api/config')
-export const fetchSetlist = () => getJson<Artist[]>('/api/setlist')
-
-export function sliceUrl(track: TrackInfo, from: number, frames: number, format: SliceFormat): string {
-  const q = new URLSearchParams({ from: String(from), frames: String(frames), format, v: track.version })
-  return `/api/audio/${encodeURIComponent(track.name)}?${q}`
+export interface TrackAccess {
+  name: string
+  /** 'none': not served to this viewer; 'partial': silenced where they have no access. */
+  access: 'none' | 'partial' | 'full'
+  /** Changes when what the viewer hears changes: part of slice URLs. */
+  key: string
 }
 
-export type ExportMode = 'line' | 'mix'
+export interface Session {
+  user: User | null
+  tracks: TrackAccess[]
+}
 
-/**
- * Download URL of a set as one stereo FLAC: the line alone, or the mix with these linear gains.
- * The server streams it with a Content-Disposition, so a plain link downloads it.
- */
-export function exportUrl(set: Artist, mode: ExportMode, gains: Record<string, number> = {}): string {
-  const q = new URLSearchParams({ from: String(set.start), to: String(set.end), mode, name: set.name })
-  if (mode === 'mix') for (const [track, g] of Object.entries(gains)) q.set(track, g.toFixed(6))
-  return `/api/export?${q}`
+/** A set on the clock, with what the viewer may do with it. */
+export interface PlayerSet extends Artist {
+  id: number
+  canListen: boolean
+  canDownload: boolean
 }
 
 export class HttpError extends Error {
@@ -59,19 +63,48 @@ export class HttpError extends Error {
   }
 }
 
-/** Saves the setlist; returns it as stored (sorted, normalized). */
-export async function saveSetlist(setlist: Artist[], token: string): Promise<Artist[]> {
-  const res = await fetch('/api/setlist', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify(setlist),
+async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method,
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
   })
-  const body = await res.json().catch(() => ({}))
-  if (!res.ok) throw new HttpError(res.status, (body as { error?: string }).error ?? `HTTP ${res.status}`)
-  return body as Artist[]
+  const data = res.status === 204 ? {} : await res.json().catch(() => ({}))
+  if (!res.ok) throw new HttpError(res.status, (data as { error?: string }).error ?? `${url}: HTTP ${res.status}`)
+  return data as T
+}
+const getJson = <T>(url: string) => request<T>('GET', url)
+
+export const fetchConfig = () => getJson<PlayerConfig>('/api/config')
+export const fetchSetlist = () => getJson<PlayerSet[]>('/api/setlist')
+export const fetchSession = () => getJson<Session>('/api/session')
+export const login = (username: string, password: string) => request<Session>('POST', '/api/auth/login', { username, password })
+export const logout = () => request<Session>('POST', '/api/auth/logout')
+export const changePassword = (current: string, password: string) => request<void>('POST', '/api/account/password', { current, password })
+
+/** A track as the player streams it: the file, and the access key of this viewer. */
+export interface StreamTrack extends TrackInfo {
+  key: string
 }
 
-/** Spectrum provider for the SetlistEditor, backed by /api/spectrum. */
+export function sliceUrl(track: StreamTrack, from: number, frames: number, format: SliceFormat): string {
+  const q = new URLSearchParams({ from: String(from), frames: String(frames), format, v: track.version, k: track.key })
+  return `/api/audio/${encodeURIComponent(track.name)}?${q}`
+}
+
+export type ExportMode = 'line' | 'mix'
+
+/**
+ * Download URL of a set as one stereo FLAC: the line alone, or the mix with these linear gains.
+ * The server streams it with a Content-Disposition, so a plain link downloads it.
+ */
+export function exportUrl(set: PlayerSet, mode: ExportMode, gains: Record<string, number> = {}): string {
+  const q = new URLSearchParams({ set: String(set.id), mode })
+  if (mode === 'mix') for (const [track, g] of Object.entries(gains)) q.set(track, g.toFixed(6))
+  return `/api/export?${q}`
+}
+
+/** Spectrum provider for the editors, backed by /api/spectrum (moderators). */
 export function spectrumLoader(tracks: TrackInfo[]): SpectrumLoader {
   return async ({ lane, from, to, buckets, signal }) => {
     const track = tracks.find((t) => t.name === lane)
@@ -82,3 +115,49 @@ export function spectrumLoader(tracks: TrackInfo[]): SpectrumLoader {
     return { status: 'ready', bands: Number(res.headers.get('X-Spectrum-Bands')), data: new Uint8Array(await res.arrayBuffer()) }
   }
 }
+
+// ---------------------------------------------------------------- admin portal
+export interface Grant {
+  userId: number
+  listen: boolean
+  download: boolean
+}
+
+/** Who may listen to / download a set beyond its grants: nobody else, logged-in accounts, everyone. */
+export type Scope = 'private' | 'members' | 'public'
+export const SCOPES: Scope[] = ['private', 'members', 'public']
+export const SCOPE_LABELS: Record<Scope, string> = { private: 'Privé', members: 'Connectés', public: 'Public' }
+export const widest = (a: Scope, b: Scope): Scope => (SCOPES.indexOf(a) >= SCOPES.indexOf(b) ? a : b)
+export const narrowest = (a: Scope, b: Scope): Scope => (SCOPES.indexOf(a) <= SCOPES.indexOf(b) ? a : b)
+
+/** A set as the admin edits it. `id` is missing for a set not saved yet. */
+export interface AdminSet extends Artist {
+  id?: number
+  /** Never narrower than `downloadScope`: download implies listen. */
+  listenScope: Scope
+  downloadScope: Scope
+  grants: Grant[]
+}
+
+export interface Redaction {
+  id?: number
+  start: number
+  end: number
+  note?: string
+}
+
+export interface UserRecord extends User {
+  disabled: boolean
+  createdAt: string
+}
+
+export const fetchAdminSetlist = () => getJson<AdminSet[]>('/api/admin/setlist')
+export const saveAdminSetlist = (sets: AdminSet[]) => request<AdminSet[]>('PUT', '/api/admin/setlist', sets)
+export const fetchRedactions = () => getJson<Redaction[]>('/api/admin/redactions')
+export const saveRedactions = (list: Redaction[]) => request<Redaction[]>('PUT', '/api/admin/redactions', list)
+export const fetchUsers = () => getJson<UserRecord[]>('/api/admin/users')
+export const createUser = (u: { username: string; displayName?: string; password: string; role: Role }) =>
+  request<UserRecord>('POST', '/api/admin/users', u)
+export const updateUser = (id: number, patch: Partial<{ username: string; displayName: string; password: string; role: Role; disabled: boolean }>) =>
+  request<UserRecord>('PATCH', `/api/admin/users/${id}`, patch)
+export const deleteUser = (id: number) => request<void>('DELETE', `/api/admin/users/${id}`)

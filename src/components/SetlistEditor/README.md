@@ -53,6 +53,10 @@ Le composant est **contrôlé** : il édite le brouillon `modelValue` et c'est l
 | `fontFamily` | `string` | `FRAX_THEME.fontFamily` | Police CSS |
 | `colors` | `Partial<SetlistEditorColors>` | `{}` | `face`, `surface`, `ink`, `muted`, `line` |
 | `disabled` | `boolean` | `false` | Lecture seule : on peut explorer et écouter, pas éditer |
+| `title` | `string` | `'Setlist'` | Titre de la barre d'outils |
+| `selected` | `number \| null` | `null` | Index du set sélectionné dans `modelValue` (`v-model:selected`) : le parent peut sélectionner un set et suivre la sélection |
+| `inspector` | `boolean` | `true` | Affiche l'inspecteur sous la timeline ; `false` quand le parent édite lui-même le set sélectionné |
+| `itemLabel` | `string` | `'Set'` | Nom d'un élément : bouton « + Set » et noms par défaut (« Set 3 ») ; par ex. « Caviardage » |
 
 ## Events
 
@@ -64,6 +68,7 @@ Le composant est **contrôlé** : il édite le brouillon `modelValue` et c'est l
 | `update:playing` | `playing: boolean` | Bouton lecture, barre d'espace |
 | `save` | `setlist: Artist[]` | Bouton « Enregistrer » |
 | `cancel` | — | Bouton « Fermer » |
+| `update:selected` | `index: number \| null` | Sélection changée (clic sur un set, nouveau set, suppression, Échap…) |
 
 ## Spectre (`loadSpectrum`)
 

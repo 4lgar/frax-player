@@ -17,10 +17,15 @@ export interface Config {
   audioDir: string
   /** File names inside `audioDir`, by track. */
   files: Record<TrackName, string>
-  /** Setlist JSON file (a volume in a container). Missing file = empty setlist. */
+  /** MariaDB: `mariadb://user:password@host:port/database`. */
+  databaseUrl: string
+  /** Legacy setlist JSON file, imported once into the database (missing = nothing to import). */
   setlistFile: string
-  /** When set, saving the setlist requires `Authorization: Bearer <token>`. */
-  setlistToken: string
+  /** First admin, created at startup when the database has no admin. */
+  adminUsername: string
+  adminPassword: string
+  /** Behind a reverse proxy (Infomaniak): client address and https from X-Forwarded-* headers. */
+  trustProxy: boolean
   /** Spectrum analyses (a few MB per track), kept across restarts. */
   cacheDir: string
   /** Datetime of the first sample of both files (ISO with offset). */
@@ -47,8 +52,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       ambiance: env.AMBIANCE_FILE ?? 'ambiance.flac',
       line: env.LINE_FILE ?? 'line.flac',
     },
+    databaseUrl: env.DATABASE_URL ?? '',
     setlistFile: resolve(env.SETLIST_FILE ?? 'data/setlist.json'),
-    setlistToken: env.SETLIST_TOKEN ?? '',
+    adminUsername: env.ADMIN_USERNAME ?? '',
+    adminPassword: env.ADMIN_PASSWORD ?? '',
+    trustProxy: /^(1|true|yes)$/i.test(env.TRUST_PROXY ?? ''),
     cacheDir: resolve(env.CACHE_DIR ?? 'data/cache'),
     startDate,
     utcOffsetMinutes: int(env.UTC_OFFSET_MINUTES, offsetOf(startDate), 'UTC_OFFSET_MINUTES'),

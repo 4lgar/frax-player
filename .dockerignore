@@ -3,3 +3,5 @@ dist
 audio
 *.tsbuildinfo
 .git
+.env
+data

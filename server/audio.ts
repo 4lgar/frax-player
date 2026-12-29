@@ -17,6 +17,26 @@ export interface AudioInfo {
 
 export type SliceFormat = 'flac' | 'wav'
 
+/** [start, end) in samples. */
+export type SampleRange = [start: number, end: number]
+
+/** Length of the fade around a silenced range (s), so cuts do not click. Outside the range: nothing of it leaks. */
+export const MUTE_FADE_SEC = 0.03
+
+/**
+ * Filter silencing `ranges` (samples, relative to the first sample of the filter's input), with a
+ * linear fade of `fade` samples outside each range. `null` when there is nothing to silence.
+ */
+export function muteFilter(ranges: readonly SampleRange[], frames: number, fade: number): string | null {
+  const hits = ranges.filter(([a, b]) => b > a && b > -fade && a < frames + fade)
+  if (!hits.length) return null
+  if (hits.some(([a, b]) => a <= 0 && b >= frames)) return 'volume=0'
+  const r = Math.max(1, Math.round(fade))
+  // per sample: gain 0 inside [a, b), ramps to 1 over r samples outside it
+  const gain = hits.map(([a, b]) => `clip(max((${a})-n\\,n-(${b - 1}))/${r}\\,0\\,1)`).join('*')
+  return `aeval=exprs=val(ch)*${gain}:channel_layout=same`
+}
+
 /** Runs a command, returns stdout. Rejects with stderr on a non-zero exit. */
 function run(cmd: string, args: string[], signal?: AbortSignal): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -59,7 +79,7 @@ export async function probe(ffprobe: string, file: string): Promise<AudioInfo> {
   return { sampleRate, channels, frames, mtimeMs }
 }
 
-/** `frames` stereo samples from `from` (samples), as a standalone FLAC or WAV file. */
+/** `frames` stereo samples from `from` (samples), as a standalone FLAC or WAV file, `mute` silenced. */
 export async function slice(
   ffmpeg: string,
   file: string,
@@ -68,12 +88,15 @@ export async function slice(
   frames: number,
   format: SliceFormat,
   signal?: AbortSignal,
+  /** Silenced parts, in samples relative to `from`. */
+  mute: readonly SampleRange[] = [],
 ): Promise<Buffer> {
+  const silence = muteFilter(mute, frames, MUTE_FADE_SEC * info.sampleRate)
   const input = [
     '-v', 'error', '-nostdin',
     '-ss', (from / info.sampleRate).toFixed(9),
     '-i', file,
-    '-af', `atrim=end_sample=${frames}`,
+    '-af', `atrim=end_sample=${frames}${silence ? `,${silence}` : ''}`,
     '-ac', '2',
   ]
   if (format === 'flac') {

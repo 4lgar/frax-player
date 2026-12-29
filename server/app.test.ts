@@ -1,198 +1,325 @@
 // @vitest-environment node
-/** API tests on two short generated FLAC files (needs ffmpeg / ffprobe on the PATH). */
+/**
+ * API tests on two short generated FLAC files (needs ffmpeg / ffprobe on the PATH) and the test
+ * database TEST_DATABASE_URL (emptied here; `docker compose up -d db` creates it). Skipped without it.
+ */
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { buildApp } from './app.ts'
+import { buildApp, prepareDb } from './app.ts'
 import { loadConfig } from './config.ts'
+import { createDb, type Db } from './db.ts'
+
+const DB_URL = process.env.TEST_DATABASE_URL ?? ''
+const SR = 44100
+/** A click in the generated files: 0.5 in mono, upmixed to stereo at −3 dB. */
+const CLICK = 11585
 
 const dir = mkdtempSync(join(tmpdir(), 'frax-app-'))
 const audioDir = join(dir, 'audio')
 let app: ReturnType<typeof buildApp>
-const env = () => ({
-  AUDIO_DIR: audioDir,
-  AMBIANCE_FILE: 'amb.flac',
-  SETLIST_FILE: join(dir, 'setlist.json'),
-  CACHE_DIR: join(dir, 'cache'),
-  STATIC_DIR: join(dir, 'none'),
-})
+let db: Db
 
 /** `seconds` of stereo audio, with a click every second (so offsets are checkable). */
 function makeFlac(file: string, seconds: number) {
   execFileSync('ffmpeg', [
     '-v', 'error', '-y',
-    '-f', 'lavfi', '-i', `aevalsrc='if(lt(mod(n\\,44100)\\,10)\\,0.5\\,0)':s=44100:d=${seconds}`,
+    '-f', 'lavfi', '-i', `aevalsrc='if(lt(mod(n\\,${SR})\\,10)\\,0.5\\,0)':s=${SR}:d=${seconds}`,
     '-ac', '2', '-c:a', 'flac', '-sample_fmt', 's16', file,
   ])
 }
 
-beforeAll(() => {
-  mkdirSync(audioDir)
-  makeFlac(join(audioDir, 'amb.flac'), 4)
-  makeFlac(join(audioDir, 'line.flac'), 5)
-  writeFileSync(join(dir, 'setlist.json'), JSON.stringify([{ name: 'Mira', start: '2025-08-08T16:30:02+02:00', end: 4 }]))
-  app = buildApp(loadConfig(env()))
-})
-afterAll(() => app.close())
+/** Left channel of a WAV or FLAC payload. */
+function left(payload: Buffer, name: string): Int16Array {
+  const out = join(dir, name)
+  writeFileSync(out, payload)
+  const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', out, '-f', 's16le', '-ac', '2', '-'])
+  const pcm = new Int16Array(raw.buffer, raw.byteOffset, raw.length / 2)
+  return pcm.filter((_, i) => i % 2 === 0)
+}
+/** Level of the click at each second of a decoded slice starting at 0. */
+const clicks = (l: Int16Array) => Array.from({ length: Math.ceil(l.length / SR) }, (_, s) => l[s * SR] ?? 0)
 
-describe('API', () => {
-  it('GET /api/config gives rate, length and track versions', async () => {
-    const res = await app.inject('/api/config')
-    expect(res.statusCode).toBe(200)
-    const body = res.json()
-    expect(body).toMatchObject({ startDate: '2025-08-08T16:30:00+02:00', utcOffsetMinutes: 120, sampleRate: 44100, frames: 5 * 44100, duration: 5 })
-    expect(body.tracks.map((t: { name: string; frames: number }) => [t.name, t.frames])).toEqual([
-      ['ambiance', 4 * 44100],
-      ['line', 5 * 44100],
-    ])
-  })
+/** Cookie of a logged-in session. */
+async function login(username: string, password: string): Promise<string> {
+  const res = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username, password } })
+  expect(res.statusCode).toBe(200)
+  const cookie = res.cookies.find((c) => c.name === 'frax_session')!
+  expect(cookie.httpOnly).toBe(true)
+  return `frax_session=${cookie.value}`
+}
+const as = (cookie: string | undefined, url: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'GET', payload?: unknown) =>
+  app.inject({ method, url, headers: cookie ? { cookie } : {}, ...(payload === undefined ? {} : { payload: payload as object }) })
 
-  it('GET /api/setlist normalizes the file', async () => {
-    expect((await app.inject('/api/setlist')).json()).toEqual([{ name: 'Mira', start: 2, end: 4 }])
-  })
+let admin: string
+let moderator: string
+let alice: string
+let bob: string
+let ids: Record<string, number> = {}
 
-  it('GET /api/audio returns sample-accurate WAV slices', async () => {
-    const res = await app.inject('/api/audio/line?from=44095&frames=1000&format=wav')
-    expect(res.statusCode).toBe(200)
-    expect(res.headers['content-type']).toBe('audio/wav')
-    const pcm = new Int16Array(res.rawPayload.buffer.slice(res.rawPayload.byteOffset + 44, res.rawPayload.byteOffset + res.rawPayload.length))
-    expect(pcm.length).toBe(2000)
-    const firstClick = pcm.findIndex((v) => v !== 0) / 2
-    expect(firstClick).toBe(5) // the click at sample 44100
-  })
-
-  it('GET /api/audio returns FLAC by default, cut at the end of the track', async () => {
-    const res = await app.inject('/api/audio/ambiance?from=176000&frames=10000&v=1')
-    expect(res.statusCode).toBe(200)
-    expect(res.headers['content-type']).toBe('audio/flac')
-    expect(res.headers['cache-control']).toContain('immutable')
-    expect(res.rawPayload.subarray(0, 4).toString()).toBe('fLaC')
-    const out = join(dir, 'slice.flac')
-    writeFileSync(out, res.rawPayload)
-    const frames = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=duration_ts', '-of', 'csv=p=0', out]).toString()
-    // STREAMINFO of a piped FLAC has no total: count decoded samples instead
-    const decoded = execFileSync('ffmpeg', ['-v', 'error', '-i', out, '-f', 's16le', '-ac', '2', '-']).length / 4
-    expect(decoded).toBe(4 * 44100 - 176000)
-    expect(frames).toBeDefined()
-  })
-
-  it('rejects bad audio requests', async () => {
-    expect((await app.inject('/api/audio/drums?from=0&frames=10')).statusCode).toBe(404)
-    expect((await app.inject('/api/audio/line?from=-1&frames=10')).statusCode).toBe(400)
-    expect((await app.inject('/api/audio/line?from=0&frames=99999999')).statusCode).toBe(400)
-    expect((await app.inject('/api/audio/line?from=999999999&frames=10')).statusCode).toBe(416)
-  })
-})
-
-describe('export', () => {
-  /** A click in the generated files: 0.5 in mono, upmixed to stereo at −3 dB. */
-  const CLICK = 11585
-  /** Writes the response, returns its STREAMINFO length and decoded left-channel samples. */
-  function decode(payload: Buffer, name: string) {
-    const out = join(dir, name)
-    writeFileSync(out, payload)
-    const declared = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=duration_ts', '-of', 'csv=p=0', out]).toString())
-    const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', out, '-f', 's16le', '-ac', '2', '-'])
-    const pcm = new Int16Array(raw.buffer, raw.byteOffset, raw.length / 2)
-    return { declared, frames: pcm.length / 2, left: pcm.filter((_, i) => i % 2 === 0) }
-  }
-
-  it('exports the line of a range as a stereo FLAC with its length in the header', async () => {
-    const res = await app.inject('/api/export?from=0.5&to=4.75&mode=line&name=Mira%20%C3%89t%C3%A9')
-    expect(res.statusCode).toBe(200)
-    expect(res.headers['content-type']).toBe('audio/flac')
-    expect(res.headers['content-disposition']).toContain(`filename="FRAX 2025-08-08 Mira Ete (line).flac"`)
-    expect(res.headers['content-disposition']).toContain(`filename*=UTF-8''FRAX%202025-08-08%20Mira%20%C3%89t%C3%A9%20%28line%29.flac`)
-    const { declared, frames, left } = decode(res.rawPayload, 'line-export.flac')
-    expect(frames).toBe(4.25 * 44100)
-    expect(declared).toBe(frames)
-    // clicks of the line every second, from 0.5 s: at 22050, 66150, …
-    expect(left.findIndex((v) => v !== 0)).toBe(22050)
-    expect(left[22050]).toBe(CLICK) // as recorded
-  })
-
-  it('exports the mix with the given gains, as long as the longest track', async () => {
-    const res = await app.inject('/api/export?from=3&to=6&mode=mix&ambiance=0.5&line=0.25')
-    expect(res.statusCode).toBe(200)
-    const { declared, frames, left } = decode(res.rawPayload, 'mix-export.flac')
-    // line ends at 5 s, ambiance at 4 s
-    expect(frames).toBe(2 * 44100)
-    expect(declared).toBe(frames)
-    expect(left[0]).toBeCloseTo(CLICK * (0.5 + 0.25), -1) // click at 3 s on both tracks
-    expect(left[44100]).toBeCloseTo(CLICK * 0.25, -1) // click at 4 s: line only
-  })
-
-  it('rejects bad export requests', async () => {
-    expect((await app.inject('/api/export?from=0&to=1&mode=wav')).statusCode).toBe(400)
-    expect((await app.inject('/api/export?from=2&to=1&mode=line')).statusCode).toBe(400)
-    expect((await app.inject('/api/export?from=0&to=1&mode=mix&line=9')).statusCode).toBe(400)
-    expect((await app.inject('/api/export?from=0&to=1&mode=mix&line=0&ambiance=0')).statusCode).toBe(416)
-    expect((await app.inject('/api/export?from=10&to=11&mode=line')).statusCode).toBe(416)
-  })
-})
-
-describe('setlist saving', () => {
-  it('PUT /api/setlist validates, writes ISO datetimes and keeps the previous version', async () => {
-    const res = await app.inject({
-      method: 'PUT',
-      url: '/api/setlist',
-      payload: [
-        { name: 'Brume', start: 3, end: 4.5, color: '#2EC4B6' },
-        { name: 'Mira', start: 0, end: 3 },
-      ],
+describe.skipIf(!DB_URL)('API (database)', () => {
+  beforeAll(async () => {
+    mkdirSync(audioDir)
+    makeFlac(join(audioDir, 'amb.flac'), 4)
+    makeFlac(join(audioDir, 'line.flac'), 5)
+    // legacy file: imported once, as public sets
+    writeFileSync(join(dir, 'setlist.json'), JSON.stringify([{ name: 'Mira', start: '2025-08-08T16:30:01.500+02:00', end: 3.5 }]))
+    db = createDb(DB_URL)
+    const conn = await db.getConnection()
+    await conn.query('SET FOREIGN_KEY_CHECKS = 0')
+    for (const t of ['set_access', 'sessions', 'redactions', 'sets', 'users', 'schema_migrations']) await conn.query(`DROP TABLE IF EXISTS ${t}`)
+    await conn.query('SET FOREIGN_KEY_CHECKS = 1')
+    await conn.release()
+    const config = loadConfig({
+      AUDIO_DIR: audioDir,
+      AMBIANCE_FILE: 'amb.flac',
+      SETLIST_FILE: join(dir, 'setlist.json'),
+      CACHE_DIR: join(dir, 'cache'),
+      STATIC_DIR: join(dir, 'none'),
+      ADMIN_USERNAME: 'root',
+      ADMIN_PASSWORD: 'root-password',
     })
-    expect(res.statusCode).toBe(200)
-    expect(res.json()).toEqual([
-      { name: 'Mira', start: 0, end: 3 },
-      { name: 'Brume', start: 3, end: 4.5, color: '#2ec4b6' },
-    ])
-    expect(JSON.parse(readFileSync(join(dir, 'setlist.json'), 'utf8'))).toEqual([
-      { name: 'Mira', start: '2025-08-08T16:30:00+02:00', end: '2025-08-08T16:30:03+02:00' },
-      { name: 'Brume', start: '2025-08-08T16:30:03+02:00', end: '2025-08-08T16:30:04.500+02:00', color: '#2ec4b6' },
-    ])
-    expect(readdirSync(join(dir, 'setlist-history'))).toHaveLength(1)
-    expect((await app.inject('/api/setlist')).json()).toHaveLength(2)
-    const bad = await app.inject({ method: 'PUT', url: '/api/setlist', payload: [{ name: 'X', start: 0, end: 1, color: 'red' }] })
-    expect(bad.statusCode).toBe(400)
-    expect(bad.json().error).toContain('color')
-  })
-
-  it('requires the token when SETLIST_TOKEN is set', async () => {
-    const locked = buildApp(loadConfig({ ...env(), SETLIST_TOKEN: 's3cret' }))
-    expect((await locked.inject('/api/config')).json().setlistAuth).toBe('token')
-    const put = (authorization?: string) =>
-      locked.inject({ method: 'PUT', url: '/api/setlist', payload: [], headers: authorization ? { authorization } : {} })
-    expect((await put()).statusCode).toBe(401)
-    expect((await put('Bearer nope')).statusCode).toBe(401)
-    expect((await put('Bearer s3cret')).statusCode).toBe(200)
-    await locked.close()
-  })
-})
-
-describe('spectrum', () => {
-  it('answers 202 while analysing, then the overview rows', async () => {
-    let res = await app.inject('/api/spectrum/line?from=0&to=5&buckets=5')
-    for (let i = 0; i < 100 && res.statusCode === 202; i++) {
-      expect(res.json()).toMatchObject({ status: 'pending' })
-      await new Promise((r) => setTimeout(r, 50))
-      res = await app.inject('/api/spectrum/line?from=0&to=5&buckets=5')
+    await prepareDb(config, db, () => undefined)
+    app = buildApp(config, { db })
+    admin = await login('root', 'root-password')
+    for (const [username, role] of [['modo', 'moderator'], ['alice', 'user'], ['bob', 'user']] as const) {
+      const res = await as(admin, '/api/admin/users', 'POST', { username, password: `${username}-password`, role })
+      expect(res.statusCode).toBe(201)
+      ids[username] = res.json().id
     }
-    expect(res.statusCode).toBe(200)
-    expect(res.headers['x-spectrum-bands']).toBe('32')
-    expect(res.rawPayload.length).toBe(5 * 33)
-    // a click every second: every row has a strong peak
-    for (let r = 0; r < 5; r++) expect(res.rawPayload[r * 33]).toBeGreaterThan(200)
-    expect(readdirSync(join(dir, 'cache')).some((f) => f.startsWith('line-'))).toBe(true)
+    moderator = await login('modo', 'modo-password')
+    alice = await login('alice', 'alice-password')
+    bob = await login('bob', 'bob-password')
+  })
+  afterAll(async () => {
+    await app?.close()
+    await db?.end()
   })
 
-  it('analyses zoomed-in windows directly, and pads past the end', async () => {
-    const res = await app.inject('/api/spectrum/ambiance?from=3.5&to=4.5&buckets=10')
-    expect(res.statusCode).toBe(200)
-    const peaks = Array.from({ length: 10 }, (_, i) => res.rawPayload[i * 33]!)
-    // ambiance is 4 s long: the click at 4 s is past its end; rows after 4 s are silent
-    expect(peaks.slice(5).every((p) => p === 0)).toBe(true)
-    expect((await app.inject('/api/spectrum/line?from=0&to=1&buckets=0')).statusCode).toBe(400)
+  describe('sessions and roles', () => {
+    it('anonymous: no account, no ambiance, the line of the public sets', async () => {
+      const body = (await as(undefined, '/api/session')).json()
+      expect(body.user).toBeNull()
+      expect(body.tracks.map((t: { access: string }) => t.access)).toEqual(['none', 'partial'])
+    })
+
+    it('refuses bad credentials', async () => {
+      const bad = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'alice', password: 'nope' } })
+      expect(bad.statusCode).toBe(401)
+      expect((await app.inject({ method: 'POST', url: '/api/auth/login', payload: {} })).statusCode).toBe(400)
+    })
+
+    it('nests the roles: admin ⊃ moderator ⊃ user', async () => {
+      expect((await as(alice, '/api/session')).json().user).toMatchObject({ username: 'alice', role: 'user' })
+      expect((await as(alice, '/api/admin/redactions')).statusCode).toBe(403)
+      expect((await as(undefined, '/api/admin/redactions')).statusCode).toBe(401)
+      expect((await as(moderator, '/api/admin/redactions')).statusCode).toBe(200)
+      expect((await as(moderator, '/api/admin/users')).statusCode).toBe(403)
+      expect((await as(admin, '/api/admin/redactions')).statusCode).toBe(200)
+      expect((await as(admin, '/api/admin/users')).statusCode).toBe(200)
+    })
+
+    it('logout ends the session', async () => {
+      const cookie = await login('bob', 'bob-password')
+      await as(cookie, '/api/auth/logout', 'POST')
+      expect((await as(cookie, '/api/session')).json().user).toBeNull()
+    })
+  })
+
+  describe('users', () => {
+    it('validates accounts and protects the admin from locking themself out', async () => {
+      expect((await as(admin, '/api/admin/users', 'POST', { username: 'alice', password: 'whatever1' })).statusCode).toBe(400)
+      expect((await as(admin, '/api/admin/users', 'POST', { username: 'x y', password: 'whatever1' })).statusCode).toBe(400)
+      expect((await as(admin, '/api/admin/users', 'POST', { username: 'carl', password: 'short' })).statusCode).toBe(400)
+      const me = (await as(admin, '/api/session')).json().user.id
+      expect((await as(admin, `/api/admin/users/${me}`, 'PATCH', { role: 'user' })).statusCode).toBe(400)
+      expect((await as(admin, `/api/admin/users/${me}`, 'DELETE')).statusCode).toBe(400)
+    })
+
+    it('disabling an account ends its sessions', async () => {
+      const res = await as(admin, '/api/admin/users', 'POST', { username: 'carl', password: 'carl-password' })
+      const carl = await login('carl', 'carl-password')
+      await as(admin, `/api/admin/users/${res.json().id}`, 'PATCH', { disabled: true })
+      expect((await as(carl, '/api/session')).json().user).toBeNull()
+      expect((await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'carl', password: 'carl-password' } })).statusCode).toBe(401)
+      expect((await as(admin, `/api/admin/users/${res.json().id}`, 'DELETE')).statusCode).toBe(204)
+    })
+
+    it('an account changes its own password with the current one', async () => {
+      expect((await as(bob, '/api/account/password', 'POST', { current: 'nope', password: 'new-password' })).statusCode).toBe(400)
+      expect((await as(bob, '/api/account/password', 'POST', { current: 'bob-password', password: 'bob-password2' })).statusCode).toBe(204)
+      bob = await login('bob', 'bob-password2')
+    })
+  })
+
+  describe('setlist and access', () => {
+    it('imported the legacy setlist.json once, as public', async () => {
+      const sets = (await as(admin, '/api/admin/setlist')).json()
+      expect(sets).toEqual([{ id: expect.any(Number), name: 'Mira', start: 1.5, end: 3.5, listenScope: 'public', downloadScope: 'public', grants: [] }])
+      ids.mira = sets[0].id
+    })
+
+    it('saves sets, scopes and grants (admins only)', async () => {
+      const payload = [
+        { id: ids.mira, name: 'Mira', start: 1.5, end: 3.5, listenScope: 'public', downloadScope: 'private', grants: [{ userId: ids.alice, listen: true, download: true }] },
+        { name: 'Brume', start: 3.5, end: 5, color: '#2EC4B6', grants: [{ userId: ids.bob, listen: true, download: false }] },
+      ]
+      expect((await as(moderator, '/api/admin/setlist', 'PUT', payload)).statusCode).toBe(403)
+      const res = await as(admin, '/api/admin/setlist', 'PUT', payload)
+      expect(res.statusCode).toBe(200)
+      const saved = res.json()
+      expect(saved[1]).toMatchObject({ name: 'Brume', color: '#2ec4b6', listenScope: 'private', downloadScope: 'private', grants: [{ userId: ids.bob, listen: true, download: false }] })
+      ids.brume = saved[1].id
+      expect((await as(admin, '/api/admin/setlist', 'PUT', [{ name: 'X', start: 0, end: 1, grants: [{ userId: 99999, listen: true }] }])).statusCode).toBe(400)
+      expect((await as(admin, '/api/admin/setlist', 'PUT', [{ name: 'X', start: 2, end: 1 }])).statusCode).toBe(400)
+    })
+
+    it('validates the scopes, accepts the older public flags, opens members sets to every account', async () => {
+      const before = (await as(admin, '/api/admin/setlist')).json()
+      const put = (set: object) => as(admin, '/api/admin/setlist', 'PUT', [{ name: 'X', start: 0, end: 1, ...set }])
+      expect((await put({ listenScope: 'friends' })).statusCode).toBe(400)
+      // download wider than listen: listen follows
+      expect((await put({ listenScope: 'private', downloadScope: 'members' })).json()[0]).toMatchObject({ listenScope: 'members', downloadScope: 'members' })
+      expect((await put({ publicListen: true })).json()[0]).toMatchObject({ listenScope: 'public', downloadScope: 'private' })
+      await put({ listenScope: 'members' })
+      const rights = async (cookie?: string) => (await as(cookie, '/api/setlist')).json()[0].canListen
+      expect([await rights(), await rights(alice), await rights(bob)]).toEqual([false, true, true])
+      // back to the setlist of the other tests
+      const restored = await as(admin, '/api/admin/setlist', 'PUT', before.map(({ id: _, ...set }: { id: number }) => set))
+      expect(restored.statusCode).toBe(200)
+      for (const set of restored.json()) ids[set.name.toLowerCase()] = set.id
+    })
+
+    it('gives every viewer the sets with their own rights', async () => {
+      const rights = async (cookie?: string) =>
+        (await as(cookie, '/api/setlist')).json().map((s: { name: string; canListen: boolean; canDownload: boolean }) => [s.name, s.canListen, s.canDownload])
+      expect(await rights()).toEqual([['Mira', true, false], ['Brume', false, false]])
+      expect(await rights(alice)).toEqual([['Mira', true, true], ['Brume', false, false]])
+      expect(await rights(bob)).toEqual([['Mira', true, false], ['Brume', true, false]])
+      expect(await rights(moderator)).toEqual([['Mira', true, true], ['Brume', true, true]])
+    })
+  })
+
+  describe('audio', () => {
+    it('GET /api/config gives rate, length and track versions', async () => {
+      const body = (await as(undefined, '/api/config')).json()
+      expect(body).toMatchObject({ startDate: '2025-08-08T16:30:00+02:00', utcOffsetMinutes: 120, sampleRate: SR, frames: 5 * SR, duration: 5 })
+      expect(body.tracks.map((t: { name: string; frames: number }) => [t.name, t.frames])).toEqual([['ambiance', 4 * SR], ['line', 5 * SR]])
+    })
+
+    it('returns sample-accurate WAV slices', async () => {
+      const res = await as(moderator, '/api/audio/line?from=44095&frames=1000&format=wav')
+      expect(res.headers['content-type']).toBe('audio/wav')
+      const pcm = new Int16Array(res.rawPayload.buffer.slice(res.rawPayload.byteOffset + 44, res.rawPayload.byteOffset + res.rawPayload.length))
+      expect(pcm.length).toBe(2000)
+      expect(pcm.findIndex((v) => v !== 0) / 2).toBe(5) // the click at sample 44100
+    })
+
+    it('line: silence outside the sets the viewer may hear', async () => {
+      const url = `/api/audio/line?from=0&frames=${5 * SR}&format=wav`
+      // anonymous: Mira (1.5–3.5 s) only
+      expect(clicks(left((await as(undefined, url)).rawPayload, 'anon.wav'))).toEqual([0, 0, CLICK, CLICK, 0])
+      // bob: Mira (public) + Brume (granted, 3.5–5 s)
+      expect(clicks(left((await as(bob, url)).rawPayload, 'bob.wav'))).toEqual([0, 0, CLICK, CLICK, CLICK])
+      expect(clicks(left((await as(moderator, url)).rawPayload, 'modo.wav'))).toEqual([CLICK, CLICK, CLICK, CLICK, CLICK])
+    })
+
+    it('ambiance: none for anonymous, redacted for users, whole for moderators', async () => {
+      const save = await as(moderator, '/api/admin/redactions', 'PUT', [{ start: 0.5, end: 1.5, note: 'phone call' }])
+      expect(save.statusCode).toBe(200)
+      expect(save.json()).toEqual([{ id: expect.any(Number), start: 0.5, end: 1.5, note: 'phone call' }])
+      expect((await as(alice, '/api/admin/redactions', 'PUT', [])).statusCode).toBe(403)
+
+      const url = `/api/audio/ambiance?from=0&frames=${4 * SR}&format=wav`
+      expect((await as(undefined, url)).statusCode).toBe(401)
+      expect(clicks(left((await as(alice, url)).rawPayload, 'alice-amb.wav'))).toEqual([CLICK, 0, CLICK, CLICK])
+      expect(clicks(left((await as(admin, url)).rawPayload, 'admin-amb.wav'))).toEqual([CLICK, CLICK, CLICK, CLICK])
+    })
+
+    it('slices are cacheable only under the access key of the viewer', async () => {
+      const key = (await as(alice, '/api/session')).json().tracks[0].key
+      const url = (k: string) => `/api/audio/ambiance?from=0&frames=100&v=1&k=${k}`
+      expect((await as(alice, url(key))).headers['cache-control']).toBe('private, max-age=31536000, immutable')
+      expect((await as(alice, url('full'))).headers['cache-control']).toBe('private, no-cache')
+    })
+
+    it('rejects bad audio requests', async () => {
+      expect((await as(admin, '/api/audio/drums?from=0&frames=10')).statusCode).toBe(404)
+      expect((await as(admin, '/api/audio/line?from=-1&frames=10')).statusCode).toBe(400)
+      expect((await as(admin, '/api/audio/line?from=0&frames=99999999')).statusCode).toBe(400)
+      expect((await as(admin, '/api/audio/line?from=999999999&frames=10')).statusCode).toBe(416)
+    })
+  })
+
+  describe('export', () => {
+    function decode(payload: Buffer, name: string) {
+      const out = join(dir, name)
+      writeFileSync(out, payload)
+      const declared = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=duration_ts', '-of', 'csv=p=0', out]).toString())
+      return { declared, left: left(payload, name) }
+    }
+
+    it('follows the download rights of the set', async () => {
+      const url = (set: number) => `/api/export?set=${set}&mode=line`
+      expect((await as(undefined, url(ids.mira!))).statusCode).toBe(401) // public listen only
+      expect((await as(bob, url(ids.brume!))).statusCode).toBe(403) // granted listen only
+      expect((await as(undefined, '/api/export?set=99999&mode=line')).statusCode).toBe(404)
+      const res = await as(alice, url(ids.mira!))
+      expect(res.statusCode).toBe(200)
+      expect(res.headers['content-disposition']).toContain(`filename="FRAX 2025-08-08 Mira (line).flac"`)
+      const { declared, left: l } = decode(res.rawPayload, 'line-export.flac')
+      expect(l.length).toBe(2 * SR)
+      expect(declared).toBe(l.length)
+      expect(l.findIndex((v) => v !== 0)).toBe(SR / 2) // the click at 2 s
+      expect(l[SR / 2]).toBe(CLICK)
+    })
+
+    it('mixes with the gains; the ambiance keeps its redactions for users', async () => {
+      // a set over the redaction (0.5–1.5 s), granted to alice
+      const sets = (await as(admin, '/api/admin/setlist')).json()
+      sets.push({ name: 'Early', start: 0, end: 2, grants: [{ userId: ids.alice, listen: true, download: true }] })
+      const early = (await as(admin, '/api/admin/setlist', 'PUT', sets)).json().find((s: { name: string }) => s.name === 'Early').id
+      const url = `/api/export?set=${early}&mode=mix&ambiance=0.5&line=0.25`
+      const user = decode((await as(alice, url)).rawPayload, 'mix-user.flac').left
+      expect(user[0]).toBeCloseTo(CLICK * 0.75, -1)
+      expect(user[SR]).toBeCloseTo(CLICK * 0.25, -1) // ambiance redacted at 1 s: line only
+      const modo = decode((await as(moderator, url)).rawPayload, 'mix-modo.flac').left
+      expect(modo[SR]).toBeCloseTo(CLICK * 0.75, -1)
+      expect((await as(alice, `/api/export?set=${early}&mode=mix&line=9`)).statusCode).toBe(400)
+      expect((await as(alice, `/api/export?set=${early}&mode=wav`)).statusCode).toBe(400)
+    })
+
+    it("cuts the ambiance during the sets a user cannot hear", async () => {
+      // Early (0–2 s) is alice's only; bob hears Mira (1.5–3.5 s), so Early is cut for him up to 1.5 s
+      const url = `/api/audio/ambiance?from=0&frames=${4 * SR}&format=wav`
+      expect(clicks(left((await as(bob, url)).rawPayload, 'bob-amb.wav'))).toEqual([0, 0, CLICK, CLICK])
+      expect(clicks(left((await as(alice, url)).rawPayload, 'alice-amb2.wav'))).toEqual([CLICK, 0, CLICK, CLICK])
+    })
+  })
+
+  describe('spectrum', () => {
+    it('is for moderators; answers 202 while analysing, then the overview rows', async () => {
+      expect((await as(alice, '/api/spectrum/line?from=0&to=5&buckets=5')).statusCode).toBe(403)
+      let res = await as(moderator, '/api/spectrum/line?from=0&to=5&buckets=5')
+      for (let i = 0; i < 100 && res.statusCode === 202; i++) {
+        await new Promise((r) => setTimeout(r, 50))
+        res = await as(moderator, '/api/spectrum/line?from=0&to=5&buckets=5')
+      }
+      expect(res.statusCode).toBe(200)
+      expect(res.headers['x-spectrum-bands']).toBe('32')
+      expect(res.rawPayload.length).toBe(5 * 33)
+      for (let r = 0; r < 5; r++) expect(res.rawPayload[r * 33]).toBeGreaterThan(200)
+      expect(readdirSync(join(dir, 'cache')).some((f) => f.startsWith('line-'))).toBe(true)
+    })
+
+    it('analyses zoomed-in windows directly, and pads past the end', async () => {
+      const res = await as(moderator, '/api/spectrum/ambiance?from=3.5&to=4.5&buckets=10')
+      expect(res.statusCode).toBe(200)
+      const peaks = Array.from({ length: 10 }, (_, i) => res.rawPayload[i * 33]!)
+      expect(peaks.slice(5).every((p) => p === 0)).toBe(true)
+      expect((await as(moderator, '/api/spectrum/line?from=0&to=1&buckets=0')).statusCode).toBe(400)
+    })
   })
 })

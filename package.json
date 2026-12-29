@@ -8,19 +8,21 @@
   },
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "dev:server": "node --watch server/index.ts",
+    "dev:server": "node --env-file-if-exists=.env --watch server/index.ts",
     "dev:client": "vite",
     "build": "npm run type-check && vite build",
-    "start": "node server/index.ts",
+    "start": "node --env-file-if-exists=.env server/index.ts",
     "type-check": "vue-tsc --build",
-    "test": "vitest run",
+    "test": "node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run",
     "sync-components": "node scripts/sync-components.mjs"
   },
   "dependencies": {
+    "@fastify/cookie": "^11.1.6",
     "@fastify/static": "^10.1.8",
     "@ffprobe-installer/ffprobe": "^2.1.2",
     "fastify": "^5.12.7",
-    "ffmpeg-static": "^5.3.0"
+    "ffmpeg-static": "^5.3.0",
+    "mariadb": "^3.5.6"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",

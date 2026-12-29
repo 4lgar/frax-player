@@ -71,6 +71,12 @@ export interface ClockTransportProps {
   playPusher?: boolean
   /** Engraves the play state (▶ / ❚❚) under the brand on the dial. */
   playIndicator?: boolean
+  /** Panel open state (v-model:panelOpen): the `panel` slot replaces the dial, like the tracklist. */
+  panelOpen?: boolean
+  /** Shows the pusher (at 4 o'clock) that toggles the panel. Takes the place of the play pusher. */
+  panelPusher?: boolean
+  /** Accessible label of the panel pusher (when the panel is closed). */
+  panelLabel?: string
   /** Disables drag, keyboard, play and tracklist selection. */
   disabled?: boolean
 }
@@ -95,6 +101,9 @@ const props = withDefaults(defineProps<ClockTransportProps>(), {
   playing: false,
   playPusher: true,
   playIndicator: true,
+  panelOpen: false,
+  panelPusher: false,
+  panelLabel: 'Ouvrir le panneau',
   disabled: false,
 })
 
@@ -109,6 +118,7 @@ const emit = defineEmits<{
   'update:tracklistOpen': [open: boolean]
   'update:drawerOpen': [open: boolean]
   'update:playing': [playing: boolean]
+  'update:panelOpen': [open: boolean]
   'intro-end': []
 }>()
 
@@ -156,6 +166,8 @@ defineSlots<{
   tracklist?(scope: TracklistSlotScope): unknown
   /** Content of the drawer under the case. Default: ClockReadout. */
   drawer?(scope: DrawerSlotScope): unknown
+  /** Content shown inside the dial when the pusher at 4 o'clock is pressed (`panelPusher`). */
+  panel?(scope: { close: () => void }): unknown
 }>()
 
 // ---------------------------------------------------------------- config
@@ -438,6 +450,20 @@ function setOpen(v: boolean) {
   if (open.value === v) return
   open.value = v
   emit('update:tracklistOpen', v)
+  if (v) setPanel(false) // same footprint: one at a time
+}
+
+// ---------------------------------------------------------------- panel (pusher at 4 o'clock)
+const panel = ref(props.panelOpen)
+watch(
+  () => props.panelOpen,
+  (v) => (panel.value = v),
+)
+function setPanel(v: boolean) {
+  if (panel.value === v) return
+  panel.value = v
+  emit('update:panelOpen', v)
+  if (v) setOpen(false)
 }
 
 // ---------------------------------------------------------------- drawer (pusher at 2 o'clock)
@@ -680,6 +706,11 @@ defineExpose({ playIntro, seekTo, togglePlaying })
           </slot>
         </div>
       </Transition>
+      <Transition name="ct-swap">
+        <div v-if="panel && panelPusher" class="ct-tracklist ct-panel">
+          <slot name="panel" :close="() => setPanel(false)" />
+        </div>
+      </Transition>
 
       <!-- watch crown (3 o'clock): pulled out while the line-up is shown. Deliberately unlabeled visually. -->
       <button
@@ -708,9 +739,23 @@ defineExpose({ playIntro, seekTo, togglePlaying })
         <span class="ct-pusher-stem" />
         <span class="ct-pusher-head" />
       </button>
+      <!-- panel pusher (4 o'clock), in place of the start/stop one: pressed in while the panel is shown -->
+      <button
+        v-if="panelPusher"
+        type="button"
+        class="ct-pusher ct-pusher--panel"
+        :class="{ 'ct-pusher--in': panel }"
+        :aria-expanded="panel"
+        :aria-label="panel ? 'Revenir au cadran' : panelLabel"
+        :style="{ opacity: fx.dialOpacity }"
+        @click="setPanel(!panel)"
+      >
+        <span class="ct-pusher-stem" />
+        <span class="ct-pusher-head" />
+      </button>
       <!-- start/stop pusher (4 o'clock), as on a chronograph: pressed in while playing -->
       <button
-        v-if="playPusher"
+        v-else-if="playPusher"
         type="button"
         class="ct-pusher ct-pusher--play"
         :class="{ 'ct-pusher--in': running }"
@@ -927,6 +972,13 @@ defineExpose({ playIntro, seekTo, togglePlaying })
 .ct-pusher:active,
 .ct-pusher--in {
   transform: translateX(-4px);
+}
+/* panel pusher at 4 o'clock: plain head, so it reads apart from the drawer and play pushers */
+.ct-pusher--panel {
+  top: calc(var(--ct-size) * 0.8 - 9px);
+}
+.ct-pusher--panel .ct-pusher-head {
+  background: var(--ct-muted);
 }
 /* start/stop pusher at 4 o'clock: two grooves, so it reads apart from the drawer pusher */
 .ct-pusher--play {
