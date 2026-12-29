@@ -12,5 +12,10 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   })
 }
 
-app.log.info({ config }, 'FRAX player (hello world)')
+app.log.info(
+  { audioDir: config.audioDir, files: config.files, setlist: config.setlistFile, startDate: config.startDate },
+  'FRAX player',
+)
 await app.listen({ host: config.host, port: config.port })
+// Probes the files and starts the spectrum analyses (minutes for the full files; cached afterwards).
+void app.inject('/api/config')

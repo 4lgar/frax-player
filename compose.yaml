@@ -1,0 +1,16 @@
+# docker compose up -d   →   http://localhost:3000
+services:
+  player:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      AMBIANCE_FILE: ambiance.flac
+      LINE_FILE: line.flac
+      START_DATE: "2025-08-08T16:30:00+02:00"
+    volumes:
+      # folder holding the two FLAC exports of timeline-editor
+      - "/Volumes/My Passport/frax export/v2 drift corrected:/audio:ro"
+      # setlist.json (starts as [])
+      - ./data:/data
+    restart: unless-stopped

@@ -1,7 +1,7 @@
 {
   "name": "frax-player",
   "private": true,
-  "version": "0.0.1",
+  "version": "0.1.0",
   "type": "module",
   "engines": {
     "node": ">=22.18"
@@ -13,7 +13,8 @@
     "build": "npm run type-check && vite build",
     "start": "node server/index.ts",
     "type-check": "vue-tsc --build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "sync-components": "node scripts/sync-components.mjs"
   },
   "dependencies": {
     "@fastify/static": "^10.1.8",
