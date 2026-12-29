@@ -17,7 +17,7 @@ Version « hello world » pour valider le déploiement (Infomaniak, Node.js mana
 
 La page d'accueil affiche le résultat de `GET /api/health`, c'est-à-dire ce dont le vrai lecteur aura besoin sur l'hébergeur :
 
-- **ffmpeg / ffprobe** présents dans le `PATH` (découpe et analyse des FLAC) ;
+- **ffmpeg / ffprobe** (découpe et analyse des FLAC) : `FFMPEG` / `FFPROBE` s'ils sont définis, sinon les binaires statiques installés par npm (`ffmpeg-static`, `@ffprobe-installer/ffprobe`, autorisés dans `allowScripts`), car l'hébergement n'a pas ffmpeg ;
 - **audioDir** (`AUDIO_DIR`, défaut `./audio`) : dossier des deux fichiers FLAC ;
 - **dataDir** (`DATA_DIR`, défaut `./data`) : dossier inscriptible (setlist, cache des spectres).
 
