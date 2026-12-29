@@ -4,6 +4,8 @@
  * - crown → tracklist slot: the setlist (Tracklist); sets the listener cannot hear are locked;
  * - pusher at 2 o'clock → drawer slot: play / pause button + track volumes (VolumeControl);
  * - pusher at 4 o'clock → panel slot: the account (login / logout, password, "Portail admin");
+ * - pusher at 8 o'clock (logged in) → note slot: write a comment on the moment being played;
+ *   comments are ticks on the day ring, and those the playback passes show in the top drawer;
  * - space bar → play / pause;
  * - download button of a set → export pop-over (line alone, or the mix at the current volumes).
  * What is heard depends on the session (see server/access.ts): the server silences the rest, the
@@ -12,6 +14,9 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import AccountPanel from '@/account/AccountPanel.vue'
 import AdminPortal from '@/admin/AdminPortal.vue'
+import CommentComposer from '@/comments/CommentComposer.vue'
+import CommentToast from '@/comments/CommentToast.vue'
+import { useCommentFeed } from '@/comments/commentFeed'
 import ClockTransport from '@/components/ClockTransport/ClockTransport.vue'
 import type { Artist } from '@/components/ClockTransport/types'
 import { timeLabel, tracklistConfig } from '@/components/Tracklist/tracklistLogic'
@@ -21,10 +26,12 @@ import type { VolumeChannel, Volumes } from '@/components/VolumeControl/types'
 import { dbToGain, formatDb } from '@/components/VolumeControl/volumeControlLogic'
 import {
   exportUrl,
+  fetchComments,
   fetchConfig,
   fetchSession,
   fetchSetlist,
   hasRole,
+  type Comment,
   type ExportMode,
   type PlayerConfig,
   type PlayerSet,
@@ -109,10 +116,14 @@ function applySession(s: Session) {
   const names = streamTracks(config.value, s).map((t) => t.name)
   if (!player || names.join() !== player.trackNames.join()) setupPlayer(config.value)
   else player.setKeys(Object.fromEntries(s.tracks.map((t) => [t.name, t.key])))
-  if (before.user?.id !== s.user?.id || before.user?.role !== s.user?.role) void loadSetlist()
+  if (before.user?.id !== s.user?.id || before.user?.role !== s.user?.role) {
+    void loadSetlist()
+    void loadComments()
+  }
 }
 async function refresh() {
   void loadSetlist()
+  void loadComments()
   try {
     applySession(await fetchSession())
   } catch (err) {
@@ -131,6 +142,7 @@ onMounted(async () => {
     const [cfg, s] = await Promise.all([fetchConfig(), fetchSession()])
     session.value = s
     config.value = cfg
+    void loadComments()
     setupPlayer(cfg)
     autoplay()
   } catch (err) {
@@ -248,6 +260,39 @@ function onEditorSeek(ts: number) {
   onSeek(ts)
 }
 
+// ---------------------------------------------------------------- comments (logged-in accounts)
+const comments = ref<Comment[]>([])
+const commentOpen = ref(false)
+const commentMarks = computed(() => comments.value.map((c) => c.at))
+async function loadComments() {
+  if (!user.value) {
+    comments.value = []
+    commentOpen.value = false
+    feed.clear()
+    return
+  }
+  try {
+    comments.value = await fetchComments()
+  } catch (err) {
+    console.error('[comments]', err)
+  }
+}
+function onCommentPosted(c: Comment) {
+  comments.value = [...comments.value, c].sort((a, b) => a.at - b.at)
+}
+const atLabel = computed(() => {
+  const cfg = config.value ? tracklistConfig(config.value.startDate, config.value.utcOffsetMinutes) : null
+  return (ts: number) => (cfg ? timeLabel(ts, cfg, 'fr-CH') : '')
+})
+/** Read while playing: the comments the position passes go to the top drawer, one after the other. */
+const feed = useCommentFeed()
+/** Last comment shown: stays in the drawer while it closes. */
+const shownComment = shallowRef<Comment | null>(null)
+watch(feed.current, (c) => c && (shownComment.value = c))
+watch(timestamp, (to, from) => {
+  if (playing.value && !dragging.value) feed.advance(comments.value, from, to)
+})
+
 // ---------------------------------------------------------------- set export (pop-over)
 /** Rough FLAC bitrate of a stereo live recording (bytes / s), for the size shown before downloading. */
 const FLAC_BYTES_PER_SECOND = 0.85e6 / 8
@@ -316,6 +361,11 @@ watch(volumes, (v) => {
         panel-pusher
         panel-label="Compte"
         v-model:panel-open="accountOpen"
+        :note-pusher="!!user"
+        note-label="Commenter ce moment"
+        v-model:note-open="commentOpen"
+        :marks="user ? commentMarks : []"
+        :top-drawer-open="!!feed.current.value"
         @update:playing="setPlaying"
         @seek="onSeek"
         @drag-start="dragging = true"
@@ -349,6 +399,26 @@ watch(volumes, (v) => {
             </button>
             <VolumeControl v-model="volumes" class="volumes" :channels="CHANNELS" :min="VOLUME_MIN_DB" />
           </div>
+        </template>
+        <template #note="n">
+          <CommentComposer
+            :timestamp="n.timestamp"
+            :dragging="dragging"
+            :format-at="atLabel"
+            :comments="comments"
+            @posted="onCommentPosted"
+            @close="n.close()"
+            @seek="n.seek"
+          />
+        </template>
+        <template #top>
+          <CommentToast
+            :comment="feed.current.value ?? shownComment"
+            :index="feed.index.value"
+            :total="feed.total.value"
+            :format-at="atLabel"
+            @skip="feed.skip()"
+          />
         </template>
         <template #panel>
           <AccountPanel :user="user" @session="applySession" @portal="portalRef?.open()" />

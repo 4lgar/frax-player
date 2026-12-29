@@ -14,7 +14,9 @@
  *   GET/PUT /api/admin/redactions                 redactions of the ambiance (moderators)
  *   GET /api/admin/users, POST …/:id/approve      accounts, approval of sign-ups (moderators)
  *   POST /api/admin/users, PATCH …/:id            create, edit accounts (admins)
- *   DELETE /api/admin/users/:id                   delete (admins), or refuse a sign-up (moderators)
+ *   DELETE /api/admin/users/:id                   delete (admins; moderators: plain user accounts only)
+ *   GET/POST /api/comments                        comments pinned to moments (logged-in users)
+ *   GET /api/admin/comments, DELETE …/:id         all comments, with their authors (moderators)
  *   GET  /*                                       built client (dist/), when present
  */
 import { existsSync } from 'node:fs'
@@ -31,6 +33,7 @@ import { migrate, type Db } from './db.ts'
 import { contentDisposition, exportFileName, exportFrames, exportStream, type ExportInput, type ExportMode } from './export.ts'
 import { aggregate, detailSpectrum, SpectrumStore } from './analysis.ts'
 import { BANDS, ROW } from './spectrum.ts'
+import { Comments, type Comment } from './comments.ts'
 import { InputError, parseRedactionInputs, parseSetInputs, Store, type Snapshot } from './store.ts'
 import { NotFound, Users } from './users.ts'
 
@@ -83,6 +86,7 @@ export function buildApp(config: Config, opts: { db: Db; logger?: boolean }): Fa
   const auth = new Auth(opts.db)
   const store = new Store(opts.db, config.startDate)
   const users = new Users(opts.db, auth)
+  const comments = new Comments(opts.db, config.startDate)
   const throttle = loginThrottle()
   /** Sign-ups per client address: 5 an hour. */
   const signups = loginThrottle(5, 60 * 60_000)
@@ -219,6 +223,32 @@ export function buildApp(config: Config, opts: { db: Db; logger?: boolean }): Fa
     return reply.header('Cache-Control', 'private, no-cache').send(body)
   })
 
+  // ---------------------------------------------------------------- comments
+  /** The comments a viewer reads: all for moderators, else none inside the sets they cannot listen to. */
+  async function visibleComments(viewer: Viewer): Promise<Comment[]> {
+    const [all, { sets }] = await Promise.all([comments.list(), store.snapshot()])
+    const closed = sets.filter((s) => !setRights(s, viewer).listen)
+    return all
+      .filter((c) => !closed.some((s) => c.at >= s.start && c.at < s.end))
+      .map(({ id, at, body, author, userId, createdAt }) => ({ id, at, body, author, userId, createdAt }))
+  }
+  app.get('/api/comments', { preHandler: requireRole('user') }, async (req, reply) =>
+    reply.header('Cache-Control', 'private, no-store').send(await visibleComments(req.viewer!)),
+  )
+  app.post<{ Body: { at?: unknown; body?: unknown } }>('/api/comments', { preHandler: requireRole('user') }, async (req, reply) => {
+    const id = await comments.add(req.viewer!.id, req.body ?? {})
+    const created = (await comments.list()).find((c) => c.id === id)!
+    const { username: _u, role: _r, ...comment } = created
+    return reply.code(201).send(comment)
+  })
+  app.get('/api/admin/comments', { preHandler: requireRole('moderator') }, async (_req, reply) =>
+    reply.header('Cache-Control', 'no-store').send(await comments.list()),
+  )
+  app.delete<{ Params: { id: string } }>('/api/admin/comments/:id', { preHandler: requireRole('moderator') }, async (req, reply) => {
+    if (!(await comments.remove(Number(req.params.id)))) throw new NotFound()
+    return reply.code(204).send()
+  })
+
   // ---------------------------------------------------------------- admin portal
   app.get('/api/admin/setlist', { preHandler: requireRole('admin') }, async (_req, reply) =>
     reply.header('Cache-Control', 'no-store').send((await store.snapshot()).sets),
@@ -255,9 +285,9 @@ export function buildApp(config: Config, opts: { db: Db; logger?: boolean }): Fa
     return reply.send(user)
   })
   app.delete<{ Params: { id: string } }>('/api/admin/users/:id', { preHandler: requireRole('moderator') }, async (req, reply) => {
-    // moderators may only refuse sign-ups; admins delete any account (but their own)
+    // admins delete any account (but their own); moderators plain user accounts (sign-ups, authors of comments)
     if (hasRole(req.viewer, 'admin')) await users.remove(Number(req.params.id), req.viewer!.id)
-    else await users.reject(Number(req.params.id))
+    else await users.removeByModerator(Number(req.params.id))
     return reply.code(204).send()
   })
 

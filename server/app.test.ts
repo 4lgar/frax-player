@@ -69,7 +69,7 @@ describe.skipIf(!DB_URL)('API (database)', () => {
     db = createDb(DB_URL)
     const conn = await db.getConnection()
     await conn.query('SET FOREIGN_KEY_CHECKS = 0')
-    for (const t of ['set_access', 'sessions', 'redactions', 'sets', 'users', 'schema_migrations']) await conn.query(`DROP TABLE IF EXISTS ${t}`)
+    for (const t of ['comments', 'set_access', 'sessions', 'redactions', 'sets', 'users', 'schema_migrations']) await conn.query(`DROP TABLE IF EXISTS ${t}`)
     await conn.query('SET FOREIGN_KEY_CHECKS = 1')
     await conn.release()
     const config = loadConfig({
@@ -171,8 +171,8 @@ describe.skipIf(!DB_URL)('API (database)', () => {
       expect(approved.json()).toMatchObject({ disabled: false, pending: false, approvedBy: 'modo' })
       expect((await as(moderator, `/api/admin/users/${dora.id}/approve`, 'POST')).statusCode).toBe(400) // not pending any more
       expect((await tryLogin('dora')).statusCode).toBe(200)
-      // a moderator refuses sign-ups only
-      expect((await as(moderator, `/api/admin/users/${dora.id}`, 'DELETE')).statusCode).toBe(400)
+      // a moderator deletes plain user accounts only
+      expect((await as(moderator, `/api/admin/users/${ids.root ?? 1}`, 'DELETE')).statusCode).toBe(400)
       await signup('eve')
       const eve = (await as(moderator, '/api/admin/users')).json().find((u: { username: string }) => u.username === 'eve')
       expect((await as(moderator, `/api/admin/users/${eve.id}`, 'DELETE')).statusCode).toBe(204)
@@ -235,6 +235,47 @@ describe.skipIf(!DB_URL)('API (database)', () => {
       expect(await rights(alice)).toEqual([['Mira', true, true], ['Brume', false, false]])
       expect(await rights(bob)).toEqual([['Mira', true, false], ['Brume', true, false]])
       expect(await rights(moderator)).toEqual([['Mira', true, true], ['Brume', true, true]])
+    })
+  })
+
+  describe('comments', () => {
+    it('logged-in users comment; they read all but those inside sets closed to them', async () => {
+      const sets = (await as(moderator, '/api/setlist')).json() as { name: string; start: number; end: number }[]
+      const mira = sets.find((s) => s.name === 'Mira')!
+      const brume = sets.find((s) => s.name === 'Brume')!
+      expect((await as(undefined, '/api/comments')).statusCode).toBe(401)
+      expect((await as(undefined, '/api/comments', 'POST', { at: mira.start, body: 'hi' })).statusCode).toBe(401)
+      expect((await as(alice, '/api/comments', 'POST', { at: mira.start, body: '   ' })).statusCode).toBe(400)
+      expect((await as(alice, '/api/comments', 'POST', { at: -1, body: 'x' })).statusCode).toBe(400)
+      expect((await as(alice, '/api/comments', 'POST', { at: mira.start, body: 'x'.repeat(1001) })).statusCode).toBe(400)
+      const created = await as(alice, '/api/comments', 'POST', { at: mira.start + 0.5, body: '  Quel début !  ' })
+      expect(created.statusCode).toBe(201)
+      expect(created.json()).toMatchObject({ at: mira.start + 0.5, body: 'Quel début !', author: 'alice' })
+      await as(bob, '/api/comments', 'POST', { at: (brume.start + brume.end) / 2, body: 'Dans la brume' })
+
+      const bodies = async (cookie: string) => (await as(cookie, '/api/comments')).json().map((c: { body: string }) => c.body)
+      expect(await bodies(alice)).toEqual(['Quel début !']) // Brume is closed to alice
+      expect(await bodies(bob)).toEqual(['Quel début !', 'Dans la brume'])
+      expect(await bodies(moderator)).toEqual(['Quel début !', 'Dans la brume'])
+      expect((await as(alice, '/api/comments')).json()[0].username).toBeUndefined()
+
+      // moderation
+      expect((await as(alice, '/api/admin/comments')).statusCode).toBe(403)
+      const all = (await as(moderator, '/api/admin/comments')).json()
+      expect(all.map((c: { username: string }) => c.username)).toEqual(['alice', 'bob'])
+      expect((await as(moderator, `/api/admin/comments/${all[0].id}`, 'DELETE')).statusCode).toBe(204)
+      expect((await as(moderator, `/api/admin/comments/${all[0].id}`, 'DELETE')).statusCode).toBe(404)
+      expect(await bodies(bob)).toEqual(['Dans la brume'])
+
+      // deleting the author deletes their comments
+      const res = await as(admin, '/api/admin/users', 'POST', { username: 'troll', password: 'troll-password' })
+      const troll = await login('troll', 'troll-password')
+      await as(troll, '/api/comments', 'POST', { at: mira.start, body: 'spam' })
+      expect((await as(moderator, '/api/admin/comments')).json()).toHaveLength(2)
+      expect((await as(moderator, `/api/admin/users/${ids.modo}`, 'DELETE')).statusCode).toBe(400) // not a plain user
+      expect((await as(moderator, `/api/admin/users/${res.json().id}`, 'DELETE')).statusCode).toBe(204)
+      expect((await as(moderator, '/api/admin/comments')).json().map((c: { body: string }) => c.body)).toEqual(['Dans la brume'])
+      expect((await as(troll, '/api/comments')).statusCode).toBe(401) // sessions gone too
     })
   })
 

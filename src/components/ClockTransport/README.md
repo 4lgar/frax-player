@@ -66,6 +66,12 @@ Le timestamp est exprimé en **secondes depuis `startDate`**. Il est toujours bo
 | `playIndicator` | `boolean` | `true` | Grave l'état de lecture (▶ / ❚❚) sous « FRAX » sur le cadran |
 | `panelPusher` | `boolean` | `false` | Affiche à 4 h, **à la place** du poussoir lecture, un poussoir qui montre le slot `panel` dans le cadran |
 | `panelOpen` | `boolean` | `false` | Panneau affiché (`v-model:panelOpen`). Le panneau et la tracklist partagent la place : ouvrir l'un ferme l'autre |
+| `notePusher` | `boolean` | `false` | Affiche à 8 h (côté gauche) un poussoir qui montre le slot `note` dans le cadran |
+| `noteOpen` | `boolean` | `false` | Panneau de notes affiché (`v-model:noteOpen`). Tracklist, panneau et notes : un seul à la fois |
+| `noteLabel` | `string` | `'Ouvrir les notes'` | `aria-label` du poussoir de notes |
+| `marks` | `number[]` | `[]` | Timestamps marqués d'un trait de 1 px (quelle que soit la taille) en travers de l'anneau des jours, par ex. des commentaires |
+| `markColor` | `string` | `'#ffffff'` | Couleur des repères |
+| `topDrawerOpen` | `boolean` | `false` | Sort le tiroir du haut (slot `top`) : il glisse de derrière le bord haut du boîtier, par-dessus ce qui est au-dessus (sans décaler la montre) |
 | `panelLabel` | `string` | `'Ouvrir le panneau'` | `aria-label` du poussoir du panneau |
 | `disabled` | `boolean` | `false` | Désactive le drag, le clavier, la lecture et la sélection d'artiste |
 
@@ -81,6 +87,7 @@ Le timestamp est exprimé en **secondes depuis `startDate`**. Il est toujours bo
 | `update:tracklistOpen` | `open: boolean` | Clic sur la couronne, ou sélection d'un artiste si `closeOnSelect` |
 | `update:drawerOpen` | `open: boolean` | Clic sur le poussoir à 2 h |
 | `update:panelOpen` | `open: boolean` | Clic sur le poussoir du panneau (`panelPusher`), ou fermeture par la couronne |
+| `update:noteOpen` | `open: boolean` | Clic sur le poussoir de notes (`notePusher`), ou fermeture par un autre panneau |
 | `update:playing` | `playing: boolean` | Clic sur le poussoir à 4 h, ou barre d'espace sur le cadran. Émis dans le handler du clic : le parent peut y démarrer l'audio (politique d'autoplay) |
 | `intro-end` | — | Fin de l'intro |
 
@@ -91,6 +98,8 @@ Pour le lecteur audio : écouter `seek` pour déplacer la lecture, `update:playi
 | Slot | Scope | Description |
 | --- | --- | --- |
 | `tracklist` | `TracklistSlotScope` : `{ artists, timestamp, currentArtist, startDate, utcOffsetMinutes, locale, disabled, select(artist), highlight(artist \| null), close(), bind }` | Contenu affiché dans le cadran quand la couronne est tirée. Défaut : `<Tracklist v-bind="bind" />`. `select` anime les aiguilles jusqu'au set puis émet `seek` ; `highlight` fait ressortir son segment sur la couronne des jours ; `bind` regroupe les props et listeners prêts pour un `Tracklist` |
+| `note` | `{ close, timestamp, label, seek }` | Contenu du cadran quand le poussoir de notes est enfoncé (`notePusher`). `seek(ts)` y amène les aiguilles (animé, puis `seek` émis) |
+| `top` | — | Contenu du tiroir du haut (`topDrawerOpen`) |
 | `panel` | `{ close }` | Contenu du cadran quand le poussoir du panneau est enfoncé (`panelPusher`), au même endroit que la tracklist. Par ex. un compte (connexion, déconnexion) |
 | `drawer` | `DrawerSlotScope` : `{ timestamp, label, elapsed, total, artist, playing }` | Contenu du tiroir. Défaut : `<ClockReadout v-bind="scope" />`. Par ex. `ClockReadout` + `VolumeControl` |
 

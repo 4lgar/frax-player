@@ -171,3 +171,26 @@ export const updateUser = (id: number, patch: Partial<{ username: string; displa
 export const deleteUser = (id: number) => request<void>('DELETE', `/api/admin/users/${id}`)
 /** Approves a signed-up account (moderators). */
 export const approveUser = (id: number) => request<UserRecord>('POST', `/api/admin/users/${id}/approve`)
+
+// ---------------------------------------------------------------- comments
+export interface Comment {
+  id: number
+  /** Seconds since the start of the recording. */
+  at: number
+  body: string
+  /** Display name (or username) of the author. */
+  author: string
+  userId: number
+  createdAt: string
+}
+/** For the moderators: with the author's account. */
+export interface AdminComment extends Comment {
+  username: string
+  role: Role
+}
+export const COMMENT_MAX = 1000
+/** The comments the logged-in account may read (none inside the sets closed to it). */
+export const fetchComments = () => request<Comment[]>('GET', '/api/comments')
+export const postComment = (at: number, body: string) => request<Comment>('POST', '/api/comments', { at, body })
+export const fetchAdminComments = () => request<AdminComment[]>('GET', '/api/admin/comments')
+export const deleteComment = (id: number) => request<void>('DELETE', `/api/admin/comments/${id}`)

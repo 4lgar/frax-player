@@ -29,3 +29,38 @@ describe('panel pusher', () => {
     expect(w.find('.ct-pusher--play').exists()).toBe(true)
   })
 })
+
+describe('note pusher, marks and top drawer', () => {
+  it('opens the note slot from the left pusher, one panel at a time', async () => {
+    const w = mount(ClockTransport, {
+      props: { ...props, panelPusher: true, notePusher: true, noteLabel: 'Commenter', modelValue: 120 },
+      slots: { panel: '<p class="mine">compte</p>', note: '<template #note="n"><p class="note">{{ n.timestamp }}</p></template>' },
+    })
+    const note = w.find('.ct-pusher--note')
+    expect(note.attributes('aria-label')).toBe('Commenter')
+    await note.trigger('click')
+    expect(w.find('.note').text()).toBe('120')
+    expect(w.emitted('update:noteOpen')).toEqual([[true]])
+    await w.find('.ct-pusher--panel').trigger('click')
+    expect(w.find('.note').exists()).toBe(false)
+    expect(w.find('.mine').exists()).toBe(true)
+    expect(w.emitted('update:noteOpen')!.at(-1)).toEqual([false])
+  })
+
+  it('draws a 1px tick per mark inside the recording', () => {
+    const w = mount(ClockTransport, { props: { ...props, marks: [60, 3600, -5, 1e9] } })
+    const lines = w.findAll('.ct-marks line')
+    expect(lines).toHaveLength(2)
+    expect(lines[0]!.attributes('vector-effect')).toBe('non-scaling-stroke')
+    expect(w.find('.ct-marks').attributes('stroke')).toBe('#ffffff')
+  })
+
+  it('shows the top drawer when asked', async () => {
+    const w = mount(ClockTransport, { props, slots: { top: '<p class="toast">hello</p>' } })
+    expect(w.find('.ct-topdrawer').classes()).not.toContain('ct-topdrawer--open')
+    expect(w.find('.ct-topdrawer').attributes('aria-hidden')).toBe('true')
+    await w.setProps({ topDrawerOpen: true })
+    expect(w.find('.ct-topdrawer').classes()).toContain('ct-topdrawer--open')
+    expect(mount(ClockTransport, { props }).find('.ct-topdrawer').exists()).toBe(false)
+  })
+})

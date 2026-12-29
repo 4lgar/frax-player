@@ -98,7 +98,7 @@ const changes = computed(() => {
   return out
 })
 const dirty = computed(() => Object.keys(changes.value).length > 0)
-defineExpose({ dirty })
+defineExpose({ dirty, reload: load })
 const isMe = computed(() => current.value?.id === props.me.id)
 
 const busy = ref(false)

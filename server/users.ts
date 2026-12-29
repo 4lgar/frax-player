@@ -103,10 +103,14 @@ export class Users {
     return (await this.list()).find((u) => u.id === id)!
   }
 
-  /** Refuses a signed-up account: it is deleted. Only pending accounts (what moderators may do). */
-  async reject(id: number): Promise<void> {
-    const { affectedRows } = await this.db.query<{ affectedRows: number }>('DELETE FROM users WHERE id = ? AND pending = 1', [id])
-    if (!affectedRows) throw new InputError('Ce compte n’est pas en attente de validation')
+  /**
+   * Deletion by a moderator: only plain user accounts (refusing a sign-up, or removing the author
+   * of unwanted comments). Their comments and grants go with them (cascade).
+   */
+  async removeByModerator(id: number): Promise<void> {
+    const { affectedRows } = await this.db.query<{ affectedRows: number }>("DELETE FROM users WHERE id = ? AND role = 'user'", [id])
+    if (!affectedRows) throw new InputError('Un modérateur ne peut supprimer que des comptes utilisateur')
+    await this.auth.userChanged(id)
   }
 
   async create(body: Record<string, unknown>): Promise<UserRecord> {

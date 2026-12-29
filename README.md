@@ -54,12 +54,14 @@ Chaque set a deux portées, une pour l'**écoute** et une pour le **télécharge
 | --- | --- | --- | --- | --- |
 | Public (sans compte) | sets en écoute publique | — (réglette cachée) | sets en téléchargement public | — |
 | Utilisateur | sets en écoute publique ou « connectés » + sets ouverts à son compte | caviardée, et coupée pendant les sets qui ne lui sont pas ouverts | idem pour le téléchargement | — |
-| Modérateur | tout | entière | tout | Caviardages, Utilisateurs (validation des inscriptions) |
-| Admin | tout | entière | tout | Setlist & accès, Caviardages, Utilisateurs |
+| Modérateur | tout | entière | tout | Caviardages, Commentaires, Utilisateurs (validation des inscriptions) |
+| Admin | tout | entière | tout | Setlist & accès, Caviardages, Commentaires, Utilisateurs |
 
 C'est le **serveur** qui l'applique (`server/access.ts`) : hors des sets permis, la line est du silence ; l'ambiance aussi pendant les sets non permis (entre les sets, elle joue), ainsi que ses parties caviardées (à l'échantillon près, avec un fondu de 30 ms pris hors de la partie cachée), à l'écoute comme dans les exports. L'interface ne fait que s'adapter. Un droit de téléchargement donne aussi l'écoute.
 
 **Inscription** : depuis la montre (bouton « Compte », onglet « Créer un compte »), un visiteur choisit un identifiant et un mot de passe (bouton « Générer » pour en tirer un au hasard). Le compte naît **désactivé et en attente** : la validation est manuelle. Dans le portail, onglet « Utilisateurs » (pastille = nombre de demandes), le filtre « En attente » de la colonne de gauche les liste ; un modérateur ou un admin les **valide** (le compte peut se connecter, qui et quand sont notés) ou les **refuse** (le compte est supprimé). Les modérateurs voient les comptes mais ne modifient rien d'autre. Tant qu'il attend, une connexion avec le bon mot de passe répond « en attente de validation ». 5 inscriptions par adresse et par heure au plus.
+
+**Commentaires** (comptes connectés) : le poussoir à 8 h (côté gauche de la montre) ouvre dans le cadran un champ de texte et « Envoyer » ; le commentaire est épinglé au moment écouté à l'ouverture (« Maintenant » reprend le moment courant). Chaque commentaire est un trait blanc de 1 px sur l'anneau des jours. Quand la lecture passe dessus, un tiroir sort en haut de la montre avec le texte et son auteur, 5 s, puis se referme ; s'il y en a plusieurs, ils défilent à la suite (« 2 / 3 », un clic passe au suivant). Un saut (recherche, glisser une aiguille) n'en affiche aucun. Un compte ne voit pas les commentaires tombant dans un set qui lui est fermé. Les modérateurs les gèrent dans le portail, onglet « Commentaires » : suppression d'un commentaire, ou du compte de son auteur (comptes « utilisateur » seulement), ce qui supprime aussi tous ses commentaires.
 
 Le premier admin est créé au démarrage depuis `ADMIN_USERNAME` / `ADMIN_PASSWORD` quand la base n'a aucun admin actif ; ensuite, les comptes se gèrent dans le portail. Mots de passe : scrypt ; sessions : cookie httpOnly (30 jours), seul son SHA-256 est en base. 10 échecs de connexion par adresse en 15 min bloquent la suivante.
 
@@ -83,6 +85,7 @@ Schéma : `server/migrations/001_init.sql`. Les heures sont en `DATETIME(3)` UTC
 | `sets` | nom, début, fin, couleur, `listen_scope` et `download_scope` (`private` < `members` < `public`, le téléchargement jamais plus large que l'écoute) |
 | `set_access` | (set, compte) → `can_listen`, `can_download` |
 | `redactions` | début, fin, note, auteur (création / dernière modification) |
+| `comments` | auteur (`user_id`, supprimé avec le compte : `ON DELETE CASCADE`), moment (`at`), texte (1000 caractères au plus), date d'écriture |
 | `schema_migrations` | migrations appliquées (et l'import unique de `setlist.json`) |
 
 Nouvelle migration : un fichier `server/migrations/002_….sql` (instructions séparées par `;` en fin de ligne), appliqué au démarrage suivant.
@@ -138,7 +141,10 @@ Temps en secondes depuis `START_DATE` (les entrées acceptent aussi des datetime
 | `GET /api/admin/users` | Modérateurs. Comptes `{ id, username, displayName, role, disabled, pending, createdAt, approvedAt, approvedBy }` |
 | `POST /api/admin/users/:id/approve` | Modérateurs. Valide une inscription (400 si le compte n'est pas en attente) |
 | `POST /api/admin/users`, `PATCH /api/admin/users/:id` | Admins. Prennent aussi `password` ; activer (`disabled: false`) un compte en attente le valide |
-| `DELETE /api/admin/users/:id` | Admins : supprime un compte. Modérateurs : refuse une inscription en attente (seulement) |
+| `DELETE /api/admin/users/:id` | Admins : supprime un compte. Modérateurs : seulement les comptes « utilisateur » (refus d'une inscription, auteur de commentaires) |
+| `GET /api/comments` | Comptes connectés. `[{ id, at, body, author, userId, createdAt }]`, sauf ceux tombant dans un set que le compte ne peut pas écouter (les modérateurs voient tout) |
+| `POST /api/comments` | Comptes connectés. `{ at, body }` (secondes depuis le début, texte non vide de 1000 caractères au plus) → 201 le commentaire |
+| `GET /api/admin/comments`, `DELETE /api/admin/comments/:id` | Modérateurs. Tous les commentaires, avec `username` et `role` de l'auteur ; suppression |
 | `GET /*` | Le client (`dist/`) |
 
 ## Streaming
@@ -161,7 +167,7 @@ npm run sync-components   # playground cloné à côté, en ../frax-player
 COMPONENT_DRAFT=/chemin/vers/component-draft npm run sync-components
 ```
 
-**À reporter dans component-draft** avant le prochain `sync-components` (sinon écrasé) : `ClockTransport` a gagné un poussoir de panneau à 4 h (`panelPusher`, `v-model:panelOpen`, `panelLabel`, slot `panel`) ; `Tracklist` a gagné `downloadable` en fonction et `locked` / `lockedLabel` ; `SetlistEditor` a gagné `title`, `itemLabel`, `v-model:selected` et `inspector` (voir leurs README).
+**À reporter dans component-draft** avant le prochain `sync-components` (sinon écrasé) : `ClockTransport` a gagné un poussoir de panneau à 4 h (`panelPusher`, `v-model:panelOpen`, `panelLabel`, slot `panel`), un poussoir de notes à 8 h (`notePusher`, `v-model:noteOpen`, `noteLabel`, slot `note`), des repères sur l'anneau des jours (`marks`, `markColor`) et un tiroir du haut (`topDrawerOpen`, slot `top`) ; `Tracklist` a gagné `downloadable` en fonction et `locked` / `lockedLabel` ; `SetlistEditor` a gagné `title`, `itemLabel`, `v-model:selected` et `inspector` (voir leurs README).
 
 ## Docker
 

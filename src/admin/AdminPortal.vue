@@ -3,11 +3,13 @@
  * Admin portal, a full-width pop-over opened from the watch (moderators and admins):
  * - Utilisateurs (admins; moderators validate the accounts created by sign-up): accounts and roles;
  * - Setlist & accès (admins): the sets on the timeline, public flags and per-account grants;
- * - Caviardages (moderators): parts of the ambiance hidden from users.
+ * - Caviardages (moderators): parts of the ambiance hidden from users;
+ * - Commentaires (moderators): the comments, deleted one by one or with their author's account.
  * The timelines drive the page's player (seek, play / pause), so edits can be checked by ear.
  */
 import { computed, nextTick, ref } from 'vue'
 import { hasRole, spectrumLoader, type PlayerConfig, type User, type UserRecord } from '@/lib/api'
+import CommentsPanel from './CommentsPanel.vue'
 import RedactionsPanel from './RedactionsPanel.vue'
 import SetlistPanel from './SetlistPanel.vue'
 import UsersPanel from './UsersPanel.vue'
@@ -26,12 +28,13 @@ const emit = defineEmits<{
   changed: []
 }>()
 
-type Tab = 'users' | 'setlist' | 'redactions'
+type Tab = 'users' | 'setlist' | 'redactions' | 'comments'
 const TABS = computed(() =>
   (
     [
       { id: 'setlist', label: 'Setlist & accès', role: 'admin' },
       { id: 'redactions', label: 'Caviardages', role: 'moderator' },
+      { id: 'comments', label: 'Commentaires', role: 'moderator' },
       { id: 'users', label: 'Utilisateurs', role: 'moderator' },
     ] as const
   ).filter((t) => hasRole(props.user, t.role)),
@@ -40,7 +43,7 @@ const tab = ref<Tab>(hasRole(props.user, 'admin') ? 'setlist' : 'redactions')
 const isOpen = ref(false)
 const dialogRef = ref<HTMLDialogElement | null>(null)
 const panelRef = ref<{ dirty: boolean } | null>(null)
-const usersRef = ref<{ dirty: boolean } | null>(null)
+const usersRef = ref<{ dirty: boolean; reload: () => Promise<void> } | null>(null)
 const users = ref<UserRecord[]>([])
 const pendingCount = computed(() => users.value.filter((u) => u.pending).length)
 const loadSpectrum = computed(() => spectrumLoader(props.config.tracks))
@@ -118,6 +121,13 @@ function onCancel(e: Event) {
           @seek="emit('seek', $event)"
           @update:playing="emit('update:playing', $event)"
           @close="close"
+        />
+        <CommentsPanel
+          v-else-if="tab === 'comments'"
+          ref="panelRef"
+          :config="config"
+          @seek="emit('seek', $event)"
+          @changed="(accounts) => (accounts && usersRef?.reload(), emit('changed'))"
         />
         <!-- kept mounted (hidden) for admins: the setlist panel needs the accounts for its grants -->
         <UsersPanel v-if="hasRole(user, 'moderator')" v-show="tab === 'users'" ref="usersRef" :me="user" @changed="(u) => (users = u)" />

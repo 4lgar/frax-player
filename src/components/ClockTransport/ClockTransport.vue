@@ -77,6 +77,18 @@ export interface ClockTransportProps {
   panelPusher?: boolean
   /** Accessible label of the panel pusher (when the panel is closed). */
   panelLabel?: string
+  /** Note panel open state (v-model:noteOpen): the `note` slot replaces the dial, like the panel. */
+  noteOpen?: boolean
+  /** Shows the pusher on the left side (at 8 o'clock) that toggles the note panel. */
+  notePusher?: boolean
+  /** Accessible label of the note pusher (when the note panel is closed). */
+  noteLabel?: string
+  /** Timestamps marked by a thin tick (1px) across the day ring, e.g. comments. */
+  marks?: number[]
+  /** Color of the marks. */
+  markColor?: string
+  /** Shows the top drawer (`top` slot), sliding up from behind the top edge of the case. */
+  topDrawerOpen?: boolean
   /** Disables drag, keyboard, play and tracklist selection. */
   disabled?: boolean
 }
@@ -104,6 +116,12 @@ const props = withDefaults(defineProps<ClockTransportProps>(), {
   panelOpen: false,
   panelPusher: false,
   panelLabel: 'Ouvrir le panneau',
+  noteOpen: false,
+  notePusher: false,
+  noteLabel: 'Ouvrir les notes',
+  marks: () => [],
+  markColor: '#ffffff',
+  topDrawerOpen: false,
   disabled: false,
 })
 
@@ -119,6 +137,7 @@ const emit = defineEmits<{
   'update:drawerOpen': [open: boolean]
   'update:playing': [playing: boolean]
   'update:panelOpen': [open: boolean]
+  'update:noteOpen': [open: boolean]
   'intro-end': []
 }>()
 
@@ -168,6 +187,10 @@ defineSlots<{
   drawer?(scope: DrawerSlotScope): unknown
   /** Content shown inside the dial when the pusher at 4 o'clock is pressed (`panelPusher`). */
   panel?(scope: { close: () => void }): unknown
+  /** Content shown inside the dial when the pusher at 8 o'clock is pressed (`notePusher`). */
+  note?(scope: { close: () => void; timestamp: number; label: string; seek: (timestamp: number) => void }): unknown
+  /** Content of the top drawer (`topDrawerOpen`). */
+  top?(): unknown
 }>()
 
 // ---------------------------------------------------------------- config
@@ -266,6 +289,17 @@ const artistArcs = computed(() =>
     artist: a,
     d: ringPath(RING_IN + 5, dayAngle(a.start) + 0.2, dayAngle(Math.min(a.end, cfg.value.duration)) - 0.2),
   })),
+)
+/** Marks across the day ring (outside the recording: not drawn). */
+const markLines = computed(() =>
+  props.marks
+    .filter((ts) => ts >= 0 && ts <= cfg.value.duration)
+    .map((ts) => {
+      const a = dayAngle(ts)
+      const p1 = boundaryPoint(RING_IN, a)
+      const p2 = boundaryPoint(R, a)
+      return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y }
+    }),
 )
 const ticks = computed(() =>
   Array.from({ length: 60 }, (_, i) => ({ ...tick(160, i % 5 === 0 ? 14 : 6, i * 6), major: i % 5 === 0 })),
@@ -451,6 +485,7 @@ function setOpen(v: boolean) {
   open.value = v
   emit('update:tracklistOpen', v)
   if (v) setPanel(false) // same footprint: one at a time
+  if (v) setNote(false)
 }
 
 // ---------------------------------------------------------------- panel (pusher at 4 o'clock)
@@ -464,6 +499,21 @@ function setPanel(v: boolean) {
   panel.value = v
   emit('update:panelOpen', v)
   if (v) setOpen(false)
+  if (v) setNote(false)
+}
+
+// ---------------------------------------------------------------- note panel (pusher at 8 o'clock)
+const note = ref(props.noteOpen)
+watch(
+  () => props.noteOpen,
+  (v) => (note.value = v),
+)
+function setNote(v: boolean) {
+  if (note.value === v) return
+  note.value = v
+  emit('update:noteOpen', v)
+  if (v) setOpen(false)
+  if (v) setPanel(false)
 }
 
 // ---------------------------------------------------------------- drawer (pusher at 2 o'clock)
@@ -591,6 +641,20 @@ defineExpose({ playIntro, seekTo, togglePlaying })
             <title>{{ arc.artist.name }}</title>
           </path>
 
+          <!-- marks (comments…): 1px whatever the size -->
+          <g class="ct-marks" :stroke="markColor">
+            <line
+              v-for="(m, i) in markLines"
+              :key="i"
+              :x1="m.x1"
+              :y1="m.y1"
+              :x2="m.x2"
+              :y2="m.y2"
+              stroke-width="1"
+              vector-effect="non-scaling-stroke"
+            />
+          </g>
+
           <!-- face -->
           <line
             v-for="(t, i) in ticks"
@@ -711,6 +775,11 @@ defineExpose({ playIntro, seekTo, togglePlaying })
           <slot name="panel" :close="() => setPanel(false)" />
         </div>
       </Transition>
+      <Transition name="ct-swap">
+        <div v-if="note && notePusher" class="ct-tracklist ct-panel">
+          <slot name="note" :close="() => setNote(false)" :timestamp="timestamp" :label="label" :seek="seekTo" />
+        </div>
+      </Transition>
 
       <!-- watch crown (3 o'clock): pulled out while the line-up is shown. Deliberately unlabeled visually. -->
       <button
@@ -738,6 +807,20 @@ defineExpose({ playIntro, seekTo, togglePlaying })
       >
         <span class="ct-pusher-stem" />
         <span class="ct-pusher-head" />
+      </button>
+      <!-- note pusher (8 o'clock), on the left side: pressed in while the note panel is shown -->
+      <button
+        v-if="notePusher"
+        type="button"
+        class="ct-pusher ct-pusher--note"
+        :class="{ 'ct-pusher--in': note }"
+        :aria-expanded="note"
+        :aria-label="note ? 'Revenir au cadran' : noteLabel"
+        :style="{ opacity: fx.dialOpacity }"
+        @click="setNote(!note)"
+      >
+        <span class="ct-pusher-head" />
+        <span class="ct-pusher-stem" />
       </button>
       <!-- panel pusher (4 o'clock), in place of the start/stop one: pressed in while the panel is shown -->
       <button
@@ -770,6 +853,19 @@ defineExpose({ playIntro, seekTo, togglePlaying })
       </button>
     </div>
 
+    <!-- top drawer: slides up from behind the top edge of the case, over what is above (no layout shift) -->
+    <div
+      v-if="$slots.top"
+      class="ct-topdrawer"
+      :class="{ 'ct-topdrawer--open': topDrawerOpen }"
+      :aria-hidden="!topDrawerOpen"
+      :inert="!topDrawerOpen"
+    >
+      <div class="ct-topdrawer-body">
+        <slot name="top" />
+      </div>
+    </div>
+
     <!-- drawer: slides out from under the case, toggled by the pusher at 2 o'clock -->
     <div
       class="ct-drawer"
@@ -791,6 +887,7 @@ defineExpose({ playIntro, seekTo, togglePlaying })
 
 <style scoped>
 .ct {
+  position: relative;
   display: inline-flex;
   flex-direction: column;
   width: var(--ct-size);
@@ -993,6 +1090,48 @@ defineExpose({ playIntro, seekTo, togglePlaying })
     var(--ct-face) 5px 6px,
     var(--ct-muted) 6px
   );
+}
+/* note pusher at 8 o'clock, on the left side: mirrored, plain head with one groove on the outside */
+.ct-pusher--note {
+  right: auto;
+  left: -12px;
+  top: calc(var(--ct-size) * 0.8 - 9px);
+}
+.ct-pusher--note .ct-pusher-head {
+  border-radius: 3px 1px 1px 3px;
+  background: linear-gradient(to left, var(--ct-muted) 0 3px, var(--ct-face) 3px 4.5px, var(--ct-muted) 4.5px);
+}
+.ct-pusher--note:active,
+.ct-pusher--note.ct-pusher--in {
+  transform: translateX(4px);
+}
+.ct-marks {
+  pointer-events: none;
+}
+/* top drawer: absolutely placed above the case, clipped so it seems to come from behind it */
+.ct-topdrawer {
+  position: absolute;
+  bottom: calc(100% - var(--ct-radius));
+  left: 12%;
+  width: 76%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ct-topdrawer-body {
+  padding: 7px 7px calc(var(--ct-radius) + 0px);
+  background: var(--ct-ring);
+  border-radius: 6px 6px 0 0;
+  box-shadow:
+    inset 2px 0 0 var(--ct-face),
+    inset -2px 0 0 var(--ct-face);
+  transform: translateY(100%);
+  transition: transform 0.45s cubic-bezier(0.5, 0, 0.2, 1);
+}
+.ct-topdrawer--open {
+  pointer-events: auto;
+}
+.ct-topdrawer--open .ct-topdrawer-body {
+  transform: translateY(0);
 }
 .ct-pusher:disabled {
   cursor: default;
