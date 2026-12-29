@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * Admin portal, a full-width pop-over opened from the watch (moderators and admins):
- * - Utilisateurs (admins): accounts and roles;
+ * - Utilisateurs (admins; moderators validate the accounts created by sign-up): accounts and roles;
  * - Setlist & accès (admins): the sets on the timeline, public flags and per-account grants;
  * - Caviardages (moderators): parts of the ambiance hidden from users.
  * The timelines drive the page's player (seek, play / pause), so edits can be checked by ear.
@@ -32,7 +32,7 @@ const TABS = computed(() =>
     [
       { id: 'setlist', label: 'Setlist & accès', role: 'admin' },
       { id: 'redactions', label: 'Caviardages', role: 'moderator' },
-      { id: 'users', label: 'Utilisateurs', role: 'admin' },
+      { id: 'users', label: 'Utilisateurs', role: 'moderator' },
     ] as const
   ).filter((t) => hasRole(props.user, t.role)),
 )
@@ -42,6 +42,7 @@ const dialogRef = ref<HTMLDialogElement | null>(null)
 const panelRef = ref<{ dirty: boolean } | null>(null)
 const usersRef = ref<{ dirty: boolean } | null>(null)
 const users = ref<UserRecord[]>([])
+const pendingCount = computed(() => users.value.filter((u) => u.pending).length)
 const loadSpectrum = computed(() => spectrumLoader(props.config.tracks))
 
 async function open() {
@@ -85,6 +86,7 @@ function onCancel(e: Event) {
           @click="select(t.id)"
         >
           {{ t.label }}
+          <span v-if="t.id === 'users' && pendingCount" class="portal-badge" :title="`${pendingCount} compte(s) en attente de validation`">{{ pendingCount }}</span>
         </button>
         <span class="portal-grow" />
         <span class="portal-who">{{ user.displayName || user.username }}</span>
@@ -118,7 +120,7 @@ function onCancel(e: Event) {
           @close="close"
         />
         <!-- kept mounted (hidden) for admins: the setlist panel needs the accounts for its grants -->
-        <UsersPanel v-if="hasRole(user, 'admin')" v-show="tab === 'users'" ref="usersRef" :me="user" @changed="(u) => (users = u)" />
+        <UsersPanel v-if="hasRole(user, 'moderator')" v-show="tab === 'users'" ref="usersRef" :me="user" @changed="(u) => (users = u)" />
       </div>
     </template>
   </dialog>
@@ -145,6 +147,18 @@ function onCancel(e: Event) {
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+.portal-badge {
+  display: inline-block;
+  min-width: 1.5em;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f3a712;
+  color: #000;
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: center;
 }
 .portal-tabs {
   flex: none;

@@ -66,6 +66,7 @@ interface UserRow {
   role: Role
   password_hash: string
   disabled: number
+  pending: number
 }
 const viewerOf = (r: UserRow): Viewer => ({ id: r.id, username: r.username, displayName: r.display_name, role: r.role })
 
@@ -77,13 +78,18 @@ export class Auth {
     this.db = db
   }
 
-  /** Checks the credentials; on success opens a session and returns its token. */
-  async login(username: string, password: string): Promise<{ token: string; viewer: Viewer } | null> {
+  /**
+   * Checks the credentials; on success opens a session and returns its token. 'pending': right
+   * password, but the account (created by sign-up) is not approved yet. A disabled account and
+   * a wrong password look the same (null).
+   */
+  async login(username: string, password: string): Promise<{ token: string; viewer: Viewer } | 'pending' | null> {
     const [row] = await this.db.query<UserRow[]>(
-      'SELECT id, username, display_name, role, password_hash, disabled FROM users WHERE username = ?',
+      'SELECT id, username, display_name, role, password_hash, disabled, pending FROM users WHERE username = ?',
       [username],
     )
     const ok = await verifyPassword(password, row?.password_hash ?? (await DUMMY_HASH))
+    if (row && ok && row.pending) return 'pending'
     if (!row || !ok || row.disabled) return null
     const token = randomBytes(32).toString('base64url')
     const expires = Date.now() + SESSION_DAYS * 86_400_000
@@ -104,7 +110,7 @@ export class Auth {
     const hit = this.cache.get(token)
     if (hit && Date.now() - hit.at < VIEWER_CACHE_MS) return hit.viewer
     const [row] = await this.db.query<UserRow[]>(
-      `SELECT u.id, u.username, u.display_name, u.role, u.password_hash, u.disabled
+      `SELECT u.id, u.username, u.display_name, u.role, u.password_hash, u.disabled, u.pending
          FROM sessions s JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP(3) AND u.disabled = 0`,
       [tokenHash(token)],

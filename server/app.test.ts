@@ -116,7 +116,8 @@ describe.skipIf(!DB_URL)('API (database)', () => {
       expect((await as(alice, '/api/admin/redactions')).statusCode).toBe(403)
       expect((await as(undefined, '/api/admin/redactions')).statusCode).toBe(401)
       expect((await as(moderator, '/api/admin/redactions')).statusCode).toBe(200)
-      expect((await as(moderator, '/api/admin/users')).statusCode).toBe(403)
+      expect((await as(moderator, '/api/admin/users')).statusCode).toBe(200) // to approve sign-ups
+      expect((await as(moderator, '/api/admin/users', 'POST', { username: 'zed', password: 'zed-password' })).statusCode).toBe(403)
       expect((await as(admin, '/api/admin/redactions')).statusCode).toBe(200)
       expect((await as(admin, '/api/admin/users')).statusCode).toBe(200)
     })
@@ -145,6 +146,41 @@ describe.skipIf(!DB_URL)('API (database)', () => {
       expect((await as(carl, '/api/session')).json().user).toBeNull()
       expect((await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'carl', password: 'carl-password' } })).statusCode).toBe(401)
       expect((await as(admin, `/api/admin/users/${res.json().id}`, 'DELETE')).statusCode).toBe(204)
+    })
+
+    it('sign-up: pending until a moderator approves it; moderators may refuse, not edit', async () => {
+      const signup = (username: string, password = `${username}-password`) =>
+        app.inject({ method: 'POST', url: '/api/auth/signup', payload: { username, password } })
+      const tryLogin = (username: string) =>
+        app.inject({ method: 'POST', url: '/api/auth/login', payload: { username, password: `${username}-password` } })
+      expect((await signup('dora')).statusCode).toBe(201)
+      expect((await signup('dora')).statusCode).toBe(400) // taken
+      expect((await signup('x', 'short')).statusCode).toBe(400)
+      const pending = await tryLogin('dora')
+      expect(pending.statusCode).toBe(403)
+      expect(pending.json().error).toContain('attente')
+      // wrong password: no hint that the account exists
+      expect((await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'dora', password: 'nope-nope' } })).statusCode).toBe(401)
+
+      const list = (await as(moderator, '/api/admin/users')).json()
+      const dora = list.find((u: { username: string }) => u.username === 'dora')
+      expect(dora).toMatchObject({ role: 'user', disabled: true, pending: true, approvedAt: null })
+      expect((await as(alice, `/api/admin/users/${dora.id}/approve`, 'POST')).statusCode).toBe(403)
+      expect((await as(moderator, `/api/admin/users/${dora.id}`, 'PATCH', { role: 'admin' })).statusCode).toBe(403)
+      const approved = await as(moderator, `/api/admin/users/${dora.id}/approve`, 'POST')
+      expect(approved.json()).toMatchObject({ disabled: false, pending: false, approvedBy: 'modo' })
+      expect((await as(moderator, `/api/admin/users/${dora.id}/approve`, 'POST')).statusCode).toBe(400) // not pending any more
+      expect((await tryLogin('dora')).statusCode).toBe(200)
+      // a moderator refuses sign-ups only
+      expect((await as(moderator, `/api/admin/users/${dora.id}`, 'DELETE')).statusCode).toBe(400)
+      await signup('eve')
+      const eve = (await as(moderator, '/api/admin/users')).json().find((u: { username: string }) => u.username === 'eve')
+      expect((await as(moderator, `/api/admin/users/${eve.id}`, 'DELETE')).statusCode).toBe(204)
+      // an admin activating a pending account approves it
+      await signup('fred')
+      const fred = (await as(admin, '/api/admin/users')).json().find((u: { username: string }) => u.username === 'fred')
+      expect((await as(admin, `/api/admin/users/${fred.id}`, 'PATCH', { disabled: false })).json()).toMatchObject({ pending: false, approvedBy: 'root' })
+      for (const u of [dora, fred]) await as(admin, `/api/admin/users/${u.id}`, 'DELETE')
     })
 
     it('an account changes its own password with the current one', async () => {

@@ -2,11 +2,12 @@
 /**
  * Account, shown inside the watch (ClockTransport `panel` slot, pusher at 4 o'clock). Fills its
  * box, styled like the Tracklist that takes the same place.
- * - visitor: the login form;
+ * - visitor: two tabs, "Connexion" and "Créer un compte" (pending until a moderator approves it);
  * - logged in: two tabs, "Compte" (who, admin portal, logout) and "Mot de passe".
  */
 import { ref, watch } from 'vue'
-import { changePassword, hasRole, login, logout, ROLE_LABELS, type Session, type User } from '@/lib/api'
+import { changePassword, hasRole, login, logout, ROLE_LABELS, signup, type Session, type User } from '@/lib/api'
+import PasswordField from '@/ui/PasswordField.vue'
 
 const props = defineProps<{ user: User | null }>()
 const emit = defineEmits<{
@@ -17,6 +18,9 @@ const emit = defineEmits<{
 }>()
 
 const tab = ref<'account' | 'password'>('account')
+const visitorTab = ref<'login' | 'signup'>('login')
+/** Sign-up done: the account waits for its validation. */
+const signedUp = ref('')
 const username = ref('')
 const password = ref('')
 const current = ref('')
@@ -33,7 +37,7 @@ watch(
     password.value = current.value = next.value = message.value = ''
   },
 )
-watch(tab, () => (message.value = ''))
+watch([tab, visitorTab], () => (message.value = ''))
 
 async function run(task: () => Promise<string | void>) {
   busy.value = true
@@ -54,6 +58,13 @@ const onLogin = () =>
     password.value = ''
     emit('session', s)
   })
+const onSignup = () =>
+  run(async () => {
+    const name = username.value.trim()
+    await signup(name, password.value)
+    password.value = ''
+    signedUp.value = name
+  })
 const onLogout = () => run(async () => emit('session', await logout()))
 const onPassword = () =>
   run(async () => {
@@ -65,10 +76,39 @@ const onPassword = () =>
 
 <template>
   <section class="ap" aria-label="Compte">
-    <!-- visitor: login -->
+    <!-- visitor: login, or sign-up -->
     <template v-if="!props.user">
-      <header class="ap-head"><span>Connexion</span></header>
-      <form class="ap-body" @submit.prevent="onLogin">
+      <header class="ap-head ap-tabs" role="tablist">
+        <button type="button" role="tab" class="ap-tab" :class="{ 'ap-tab--on': visitorTab === 'login' }" :aria-selected="visitorTab === 'login'" @click="visitorTab = 'login'">
+          Connexion
+        </button>
+        <button type="button" role="tab" class="ap-tab" :class="{ 'ap-tab--on': visitorTab === 'signup' }" :aria-selected="visitorTab === 'signup'" @click="visitorTab = 'signup'">
+          Créer un compte
+        </button>
+      </header>
+      <div v-if="visitorTab === 'signup' && signedUp" class="ap-body" role="tabpanel">
+        <strong class="ap-name">Compte « {{ signedUp }} » créé</strong>
+        <p class="ap-text">
+          Il doit être validé avant de pouvoir servir : la validation est manuelle, faite par un modérateur. Réessayez de vous
+          connecter un peu plus tard.
+        </p>
+        <span class="ap-grow" />
+        <button type="button" class="ap-btn" @click="(signedUp = ''), (visitorTab = 'login')">Se connecter</button>
+      </div>
+      <form v-else-if="visitorTab === 'signup'" class="ap-body" role="tabpanel" @submit.prevent="onSignup">
+        <p class="ap-text">Le compte sera validé manuellement par un modérateur avant de pouvoir servir.</p>
+        <label class="ap-field">
+          <span>Identifiant</span>
+          <input v-model="username" type="text" autocomplete="username" autocapitalize="none" minlength="2" maxlength="64" required />
+        </label>
+        <div class="ap-field">
+          <span>Mot de passe (8 caractères min.)</span>
+          <PasswordField v-model="password" input-class="" required />
+        </div>
+        <p v-if="message" class="ap-message" :class="{ 'ap-message--error': failed }" role="alert">{{ message }}</p>
+        <button type="submit" class="ap-btn ap-btn--main" :disabled="busy">{{ busy ? 'Création…' : 'Créer le compte' }}</button>
+      </form>
+      <form v-else class="ap-body" role="tabpanel" @submit.prevent="onLogin">
         <p class="ap-text">Les sets publics s'écoutent sans compte. Connectez-vous pour les autres et pour l'ambiance.</p>
         <label class="ap-field">
           <span>Identifiant</span>
@@ -112,10 +152,10 @@ const onPassword = () =>
           <span>Actuel</span>
           <input v-model="current" type="password" autocomplete="current-password" required />
         </label>
-        <label class="ap-field">
+        <div class="ap-field">
           <span>Nouveau (8 caractères min.)</span>
-          <input v-model="next" type="password" autocomplete="new-password" minlength="8" required />
-        </label>
+          <PasswordField v-model="next" input-class="" label="Nouveau mot de passe" required />
+        </div>
         <p v-if="message" class="ap-message" :class="{ 'ap-message--error': failed }" role="status">{{ message }}</p>
         <button type="submit" class="ap-btn ap-btn--main" :disabled="busy">Changer</button>
       </form>
@@ -214,7 +254,8 @@ const onPassword = () =>
   letter-spacing: 0.16em;
   text-transform: uppercase;
 }
-.ap-field input {
+.ap-field input,
+.ap-field :deep(input) {
   height: 30px;
   min-width: 0;
   padding: 0 8px;
@@ -225,7 +266,8 @@ const onPassword = () =>
   font: inherit;
   font-size: 15px;
 }
-.ap-field input:focus-visible {
+.ap-field input:focus-visible,
+.ap-field :deep(input:focus-visible) {
   border-color: var(--text);
   outline: none;
 }

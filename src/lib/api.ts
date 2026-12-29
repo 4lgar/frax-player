@@ -81,6 +81,8 @@ export const fetchSession = () => getJson<Session>('/api/session')
 export const login = (username: string, password: string) => request<Session>('POST', '/api/auth/login', { username, password })
 export const logout = () => request<Session>('POST', '/api/auth/logout')
 export const changePassword = (current: string, password: string) => request<void>('POST', '/api/account/password', { current, password })
+/** Creates an account, disabled until a moderator approves it (manual validation). */
+export const signup = (username: string, password: string) => request<{ status: 'pending' }>('POST', '/api/auth/signup', { username, password })
 
 /** A track as the player streams it: the file, and the access key of this viewer. */
 export interface StreamTrack extends TrackInfo {
@@ -148,7 +150,12 @@ export interface Redaction {
 
 export interface UserRecord extends User {
   disabled: boolean
+  /** Created by sign-up, waiting for approval (disabled until then). */
+  pending: boolean
   createdAt: string
+  approvedAt: string | null
+  /** Name of who approved it. */
+  approvedBy: string | null
 }
 
 export const fetchAdminSetlist = () => getJson<AdminSet[]>('/api/admin/setlist')
@@ -160,4 +167,7 @@ export const createUser = (u: { username: string; displayName?: string; password
   request<UserRecord>('POST', '/api/admin/users', u)
 export const updateUser = (id: number, patch: Partial<{ username: string; displayName: string; password: string; role: Role; disabled: boolean }>) =>
   request<UserRecord>('PATCH', `/api/admin/users/${id}`, patch)
+/** Deletes an account (admins), or refuses a sign-up (moderators). */
 export const deleteUser = (id: number) => request<void>('DELETE', `/api/admin/users/${id}`)
+/** Approves a signed-up account (moderators). */
+export const approveUser = (id: number) => request<UserRecord>('POST', `/api/admin/users/${id}/approve`)

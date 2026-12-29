@@ -1,13 +1,29 @@
 <script setup lang="ts">
 /**
  * Admin portal, "Utilisateurs":
- * - left: the accounts (search), "+ Créer un utilisateur" opens a pop-over;
+ * - left: the accounts (search, "Tous" / "En attente" filter), "+ Créer un utilisateur" opens a
+ *   pop-over (admins);
  * - right: the selected account, in sections (identity, role, status, password), saved by
- *   "Enregistrer" (only the fields that changed are sent), or deleted.
+ *   "Enregistrer" (only the fields that changed are sent), or deleted (admins).
+ * Accounts created by visitors wait for a manual validation: moderators and admins approve
+ * ("Valider") or refuse (deleted) them. Moderators see the accounts but change nothing else.
  * An admin cannot demote, disable or delete themself (the server refuses it too).
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { createUser, deleteUser, fetchUsers, ROLE_LABELS, ROLES, updateUser, type Role, type User, type UserRecord } from '@/lib/api'
+import {
+  approveUser,
+  createUser,
+  deleteUser,
+  fetchUsers,
+  hasRole,
+  ROLE_LABELS,
+  ROLES,
+  updateUser,
+  type Role,
+  type User,
+  type UserRecord,
+} from '@/lib/api'
+import PasswordField from '@/ui/PasswordField.vue'
 
 const props = defineProps<{ me: User }>()
 const emit = defineEmits<{
@@ -21,6 +37,7 @@ const ROLE_TEXT: Record<Role, string> = {
   admin: 'Tout, et gère la setlist, les accès et les comptes.',
 }
 
+const isAdmin = computed(() => hasRole(props.me, 'admin'))
 const users = ref<UserRecord[]>([])
 const loadError = ref('')
 async function load() {
@@ -36,10 +53,22 @@ onMounted(load)
 
 // ---------------------------------------------------------------- list
 const filter = ref('')
+const pendingCount = computed(() => users.value.filter((u) => u.pending).length)
+/** "En attente": the sign-ups to validate. Moderators start there when there are some. */
+const onlyPending = ref(false)
+let firstLoad = true
+watch(users, () => {
+  if (firstLoad && pendingCount.value && !isAdmin.value) onlyPending.value = true
+  firstLoad = false
+})
 const shown = computed(() => {
   const f = filter.value.trim().toLowerCase()
-  return users.value.filter((u) => !f || `${u.username} ${u.displayName ?? ''}`.toLowerCase().includes(f))
+  return users.value
+    .filter((u) => !onlyPending.value || u.pending)
+    .filter((u) => !f || `${u.username} ${u.displayName ?? ''}`.toLowerCase().includes(f))
 })
+const dateOf = (iso: string) => new Date(iso).toLocaleDateString('fr-CH', { day: 'numeric', month: 'short', year: 'numeric' })
+const timeOf = (iso: string) => new Date(iso).toLocaleTimeString('fr-CH', { hour: '2-digit', minute: '2-digit' })
 const selectedId = ref<number | null>(null)
 const current = computed(() => users.value.find((u) => u.id === selectedId.value))
 
@@ -105,15 +134,32 @@ function revert() {
   if (current.value) form.value = formOf(current.value)
   say('')
 }
+async function approve() {
+  const u = current.value
+  if (!u) return
+  busy.value = true
+  try {
+    await approveUser(u.id)
+    await load()
+    say(`Compte « ${u.username} » validé : il peut se connecter`)
+  } catch (err) {
+    say((err as Error).message, true)
+  } finally {
+    busy.value = false
+  }
+}
 async function remove() {
   const u = current.value
-  if (!u || !window.confirm(`Supprimer le compte « ${u.username} » ? Ses accès aux sets sont supprimés aussi.`)) return
+  const question = u?.pending
+    ? `Refuser la demande de « ${u.username} » ? Le compte est supprimé.`
+    : `Supprimer le compte « ${u?.username} » ? Ses accès aux sets sont supprimés aussi.`
+  if (!u || !window.confirm(question)) return
   busy.value = true
   try {
     await deleteUser(u.id)
     selectedId.value = null
     await load()
-    say(`Compte « ${u.username} » supprimé`)
+    say(u.pending ? `Demande de « ${u.username} » refusée` : `Compte « ${u.username} » supprimé`)
   } catch (err) {
     say((err as Error).message, true)
   } finally {
@@ -155,7 +201,13 @@ async function create() {
   <section class="up">
     <!-- left: the accounts -->
     <aside class="up-side">
-      <button type="button" class="ui-btn ui-btn--small ui-btn--main" @click="openCreate">+ Créer un utilisateur</button>
+      <button v-if="isAdmin" type="button" class="ui-btn ui-btn--small ui-btn--main" @click="openCreate">+ Créer un utilisateur</button>
+      <div class="up-filter" role="radiogroup" aria-label="Filtre">
+        <button type="button" role="radio" :aria-checked="!onlyPending" :class="{ 'up-filter--on': !onlyPending }" @click="onlyPending = false">Tous</button>
+        <button type="button" role="radio" :aria-checked="onlyPending" :class="{ 'up-filter--on': onlyPending }" @click="onlyPending = true">
+          En attente<template v-if="pendingCount"> ({{ pendingCount }})</template>
+        </button>
+      </div>
       <input v-model="filter" class="ui-input" type="search" placeholder="Chercher un compte" aria-label="Chercher un compte" />
       <p v-if="loadError" class="ui-message ui-message--error" role="alert">{{ loadError }}</p>
       <ul class="up-list" aria-label="Comptes">
@@ -166,12 +218,14 @@ async function create() {
               <span v-if="u.displayName" class="up-item-meta">{{ u.username }}</span>
             </span>
             <span class="up-item-tags">
-              <span class="up-tag">{{ ROLE_LABELS[u.role] }}</span>
-              <span v-if="u.disabled" class="up-tag">désactivé</span>
+              <span v-if="u.pending" class="up-tag up-tag--pending">en attente</span>
+              <span v-else class="up-tag">{{ ROLE_LABELS[u.role] }}</span>
+              <span v-if="u.disabled && !u.pending" class="up-tag">désactivé</span>
             </span>
           </button>
         </li>
       </ul>
+      <p v-if="onlyPending && !shown.length" class="ui-message">Aucune demande en attente.</p>
       <p class="ui-message up-count">{{ users.length }} compte{{ users.length > 1 ? 's' : '' }}</p>
     </aside>
 
@@ -179,14 +233,31 @@ async function create() {
     <form v-if="current" class="up-detail" @submit.prevent="save">
       <header class="up-head">
         <strong class="up-title">{{ current.displayName || current.username }}</strong>
-        <span class="ui-message">Créé le {{ new Date(current.createdAt).toLocaleDateString('fr-CH') }}</span>
+        <span class="ui-message">Créé le {{ dateOf(current.createdAt) }}</span>
         <span class="up-grow" />
         <span v-if="message" class="ui-message" :class="{ 'ui-message--error': failed }" role="status">{{ message }}</span>
-        <button type="button" class="ui-btn ui-btn--small" :disabled="!dirty || busy" @click="revert">Annuler</button>
-        <button type="submit" class="ui-btn ui-btn--small ui-btn--main" :disabled="!dirty || busy">{{ busy ? 'Enregistrement…' : 'Enregistrer' }}</button>
+        <template v-if="isAdmin">
+          <button type="button" class="ui-btn ui-btn--small" :disabled="!dirty || busy" @click="revert">Annuler</button>
+          <button type="submit" class="ui-btn ui-btn--small ui-btn--main" :disabled="!dirty || busy">{{ busy ? 'Enregistrement…' : 'Enregistrer' }}</button>
+        </template>
       </header>
 
-      <div class="up-sections">
+      <div v-if="current.pending" class="up-pending" role="group" aria-label="Demande de création de compte">
+        <div>
+          <strong>Demande de création de compte</strong>
+          <p class="ui-message">
+            Créé depuis la page publique le {{ dateOf(current.createdAt) }} à {{ timeOf(current.createdAt) }}. Le compte ne peut
+            pas se connecter tant qu'il n'est pas validé (validation manuelle).
+          </p>
+        </div>
+        <div class="up-pending-actions">
+          <button type="button" class="ui-btn ui-btn--small ui-btn--danger" :disabled="busy" @click="remove">Refuser</button>
+          <button type="button" class="ui-btn ui-btn--small ui-btn--main" :disabled="busy || dirty" @click="approve">Valider le compte</button>
+        </div>
+      </div>
+      <p v-if="!isAdmin" class="ui-message up-readonly">Seuls les admins modifient les comptes ; les modérateurs valident ou refusent les demandes.</p>
+
+      <fieldset class="up-sections" :disabled="!isAdmin">
         <section class="up-section">
           <h3 class="ui-kicker">Identité</h3>
           <label class="ui-field">
@@ -227,25 +298,28 @@ async function create() {
             Compte actif
           </label>
           <p class="ui-message">Un compte désactivé ne peut plus se connecter ; ses sessions ouvertes sont fermées.</p>
+          <p v-if="current.approvedAt" class="ui-message">
+            Demande validée le {{ dateOf(current.approvedAt) }}<template v-if="current.approvedBy"> par {{ current.approvedBy }}</template>.
+          </p>
         </section>
 
         <section class="up-section">
           <h3 class="ui-kicker">Mot de passe</h3>
-          <label class="ui-field">
+          <div class="ui-field">
             <span>Nouveau mot de passe (8 caractères min.)</span>
-            <input v-model="form.password" class="ui-input" type="password" autocomplete="new-password" minlength="8" placeholder="Laisser vide pour ne pas changer" />
-          </label>
+            <PasswordField v-model="form.password" label="Nouveau mot de passe" placeholder="Laisser vide pour ne pas changer" />
+          </div>
           <p class="ui-message">
             <template v-if="isMe">Pour le vôtre, préférez l'onglet « Mot de passe » du compte (poussoir à 4 h).</template>
             <template v-else>Ses sessions ouvertes sont fermées : il devra se reconnecter.</template>
           </p>
         </section>
 
-        <section class="up-section up-section--end">
+        <section v-if="isAdmin && !current.pending" class="up-section up-section--end">
           <button type="button" class="ui-btn ui-btn--small ui-btn--danger" :disabled="isMe || busy" @click="remove">Supprimer ce compte</button>
           <span v-if="isMe" class="ui-message">Vous ne pouvez pas supprimer votre propre compte.</span>
         </section>
-      </div>
+      </fieldset>
     </form>
     <div v-else class="up-detail up-empty">
       <p v-if="message" class="ui-message" :class="{ 'ui-message--error': failed }" role="status">{{ message }}</p>
@@ -266,10 +340,10 @@ async function create() {
           <span>Nom affiché (facultatif)</span>
           <input v-model="fresh.displayName" class="ui-input" type="text" autocomplete="off" maxlength="120" />
         </label>
-        <label class="ui-field">
-          <span>Mot de passe (8 caractères min.)</span>
-          <input v-model="fresh.password" class="ui-input" type="password" autocomplete="new-password" minlength="8" required />
-        </label>
+        <div class="ui-field">
+          <span>Mot de passe (8 caractères min.) : à transmettre à la personne</span>
+          <PasswordField v-model="fresh.password" required />
+        </div>
         <label class="ui-field">
           <span>Rôle</span>
           <select v-model="fresh.role" class="ui-select">
@@ -387,6 +461,64 @@ async function create() {
 .up-count {
   font-size: 13px;
 }
+.up-tag--pending {
+  color: #f3a712;
+}
+.up-item--on .up-tag--pending {
+  color: inherit;
+}
+/* segmented filter: the chosen one is inverted */
+.up-filter {
+  display: flex;
+  border: 1.5px solid var(--muted);
+  border-radius: 2px;
+}
+.up-filter button {
+  flex: 1;
+  padding: 6px 4px;
+  border: 0;
+  background: var(--bg);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.up-filter button + button {
+  border-left: 1.5px solid var(--muted);
+}
+.up-filter button:hover {
+  color: var(--text);
+}
+.up-filter .up-filter--on,
+.up-filter .up-filter--on:hover {
+  background: var(--text);
+  color: var(--bg);
+}
+/* a sign-up to validate: above the sections */
+.up-pending {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 14px 18px 0;
+  padding: 12px 14px;
+  border: 1.5px solid #f3a712;
+  border-radius: 2px;
+}
+.up-pending p {
+  margin: 4px 0 0;
+}
+.up-pending-actions {
+  display: flex;
+  gap: 8px;
+}
+.up-readonly {
+  margin: 12px 18px 0;
+}
 /* ---------------------------------------------------------------- detail */
 .up-head {
   position: sticky;
@@ -407,6 +539,10 @@ async function create() {
   flex: 1;
 }
 .up-sections {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   align-content: start;

@@ -3,6 +3,7 @@
  *   GET  /api/config                              recording start, offset, rate, length, track versions
  *   GET  /api/session                             the logged-in account (or null) and what it hears of each track
  *   POST /api/auth/login | /api/auth/logout       open / close a session (httpOnly cookie)
+ *   POST /api/auth/signup                         create an account, pending until approved by a moderator
  *   POST /api/account/password                    change one's own password
  *   GET  /api/setlist                             [{ id, name, start, end, color?, canListen, canDownload }]
  *   GET  /api/audio/:track?from=&frames=&format=&v=&k=   slice of a track (silenced where not allowed)
@@ -11,7 +12,9 @@
  *   admin portal:
  *   GET/PUT /api/admin/setlist                    sets with their listen / download scopes and grants (admins)
  *   GET/PUT /api/admin/redactions                 redactions of the ambiance (moderators)
- *   GET/POST /api/admin/users, PATCH/DELETE /api/admin/users/:id   accounts (admins)
+ *   GET /api/admin/users, POST …/:id/approve      accounts, approval of sign-ups (moderators)
+ *   POST /api/admin/users, PATCH …/:id            create, edit accounts (admins)
+ *   DELETE /api/admin/users/:id                   delete (admins), or refuse a sign-up (moderators)
  *   GET  /*                                       built client (dist/), when present
  */
 import { existsSync } from 'node:fs'
@@ -81,6 +84,8 @@ export function buildApp(config: Config, opts: { db: Db; logger?: boolean }): Fa
   const store = new Store(opts.db, config.startDate)
   const users = new Users(opts.db, auth)
   const throttle = loginThrottle()
+  /** Sign-ups per client address: 5 an hour. */
+  const signups = loginThrottle(5, 60 * 60_000)
   const limit = limiter(config.maxSlicers)
   const limitExports = limiter(MAX_EXPORTS)
   const spectra = new SpectrumStore(config.ffmpeg, config.cacheDir)
@@ -166,6 +171,9 @@ export function buildApp(config: Config, opts: { db: Db; logger?: boolean }): Fa
     }
     if (throttle.blocked(req.ip)) return reply.code(429).send({ error: 'Trop de tentatives, réessayez dans un quart d’heure' })
     const result = await auth.login(username.trim(), password)
+    if (result === 'pending') {
+      return reply.code(403).send({ error: 'Votre compte est en attente de validation (manuelle, par un modérateur)' })
+    }
     if (!result) {
       throttle.failed(req.ip)
       return reply.code(401).send({ error: 'Identifiant ou mot de passe incorrect' })
@@ -176,6 +184,14 @@ export function buildApp(config: Config, opts: { db: Db; logger?: boolean }): Fa
       .setCookie(SESSION_COOKIE, result.token, { ...sessionCookie, maxAge: SESSION_DAYS * 86_400 })
       .header('Cache-Control', 'private, no-store')
       .send(session(result.viewer, await store.snapshot()))
+  })
+
+  app.post<{ Body: Record<string, unknown> }>('/api/auth/signup', async (req, reply) => {
+    if (signups.blocked(req.ip)) return reply.code(429).send({ error: 'Trop de comptes créés depuis cette adresse, réessayez plus tard' })
+    await users.signup(req.body ?? {})
+    signups.failed(req.ip) // counts the sign-up
+    app.log.info(`sign-up: ${String(req.body?.username).trim()} (pending)`)
+    return reply.code(201).send({ status: 'pending' })
   })
 
   app.post('/api/auth/logout', async (req, reply) => {
@@ -222,7 +238,7 @@ export function buildApp(config: Config, opts: { db: Db; logger?: boolean }): Fa
     return reply.send(redactions)
   })
 
-  app.get('/api/admin/users', { preHandler: requireRole('admin') }, async (_req, reply) =>
+  app.get('/api/admin/users', { preHandler: requireRole('moderator') }, async (_req, reply) =>
     reply.header('Cache-Control', 'no-store').send(await users.list()),
   )
   app.post<{ Body: Record<string, unknown> }>('/api/admin/users', { preHandler: requireRole('admin') }, async (req, reply) =>
@@ -233,8 +249,15 @@ export function buildApp(config: Config, opts: { db: Db; logger?: boolean }): Fa
     { preHandler: requireRole('admin') },
     async (req, reply) => reply.send(await users.update(Number(req.params.id), req.body ?? {}, req.viewer!.id)),
   )
-  app.delete<{ Params: { id: string } }>('/api/admin/users/:id', { preHandler: requireRole('admin') }, async (req, reply) => {
-    await users.remove(Number(req.params.id), req.viewer!.id)
+  app.post<{ Params: { id: string } }>('/api/admin/users/:id/approve', { preHandler: requireRole('moderator') }, async (req, reply) => {
+    const user = await users.approve(Number(req.params.id), req.viewer!.id)
+    app.log.info(`account ${user.username} approved by ${req.viewer!.username}`)
+    return reply.send(user)
+  })
+  app.delete<{ Params: { id: string } }>('/api/admin/users/:id', { preHandler: requireRole('moderator') }, async (req, reply) => {
+    // moderators may only refuse sign-ups; admins delete any account (but their own)
+    if (hasRole(req.viewer, 'admin')) await users.remove(Number(req.params.id), req.viewer!.id)
+    else await users.reject(Number(req.params.id))
     return reply.code(204).send()
   })
 

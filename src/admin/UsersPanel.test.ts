@@ -4,7 +4,7 @@ import type { UserRecord } from '@/lib/api'
 import UsersPanel from './UsersPanel.vue'
 
 const user = (id: number, username: string, role: UserRecord['role'] = 'user', displayName: string | null = null): UserRecord => ({
-  id, username, displayName, role, disabled: false, createdAt: '2026-01-01T00:00:00Z',
+  id, username, displayName, role, disabled: false, pending: false, createdAt: '2026-01-01T00:00:00Z', approvedAt: null, approvedBy: null,
 })
 let users: UserRecord[]
 let calls: { method: string; url: string; body: unknown }[]
@@ -77,6 +77,73 @@ describe('UsersPanel', () => {
     expect(calls.find((c) => c.method === 'POST')!.body).toMatchObject({ username: 'carl', password: 'carl-password', role: 'user' })
     expect(w.find('.up-item--on .up-item-name').text()).toBe('carl')
     expect((w.find('.up-detail input').element as HTMLInputElement).value).toBe('carl')
+    w.unmount()
+  })
+})
+
+describe('UsersPanel: sign-ups', () => {
+  beforeEach(() => {
+    users.push({ ...user(5, 'dora'), disabled: true, pending: true })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET'
+        calls.push({ method, url, body: undefined })
+        if (url.endsWith('/approve')) {
+          users = users.map((u) => (u.id === 5 ? { ...u, disabled: false, pending: false, approvedAt: '2026-02-01T10:00:00Z', approvedBy: 'modo' } : u))
+          return new Response(JSON.stringify(users.find((u) => u.id === 5)))
+        }
+        if (method === 'DELETE') {
+          users = users.filter((u) => !url.endsWith(`/${u.id}`))
+          return new Response(null, { status: 204 })
+        }
+        return new Response(JSON.stringify(users))
+      }),
+    )
+  })
+  const names = (w: Awaited<ReturnType<typeof mountPanel>>) => w.findAll('.up-item-name').map((n) => n.text())
+
+  it('filters the pending accounts and lets a moderator approve them, nothing else', async () => {
+    const w = mount(UsersPanel, { props: { me: user(9, 'modo', 'moderator') }, attachTo: document.body })
+    await flushPromises()
+    // a moderator lands on the pending ones
+    expect(names(w)).toEqual(['dora'])
+    expect(w.find('.up-filter--on').text()).toBe('En attente (1)')
+    expect(w.findAll('.up-side button').some((b) => b.text().includes('Créer un utilisateur'))).toBe(false)
+    await w.findAll('.up-filter button')[0]!.trigger('click')
+    expect(names(w)).toEqual(['root', 'Alice', 'dora'])
+    await w.findAll('.up-item')[2]!.trigger('click')
+    expect(w.find('fieldset.up-sections').attributes('disabled')).toBeDefined()
+    expect(w.find('.up-pending').text()).toContain('validation manuelle')
+    await w.findAll('.up-pending button').find((b) => b.text() === 'Valider le compte')!.trigger('click')
+    await flushPromises()
+    expect(calls.some((c) => c.method === 'POST' && c.url === '/api/admin/users/5/approve')).toBe(true)
+    expect(w.find('.up-pending').exists()).toBe(false)
+    expect(w.text()).toContain('Demande validée')
+    expect(w.findAll('.up-filter button')[1]!.text()).toBe('En attente')
+    w.unmount()
+  })
+
+  it('refuses a sign-up (the account is deleted)', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const w = await mountPanel()
+    await w.findAll('.up-filter button')[1]!.trigger('click')
+    await w.find('.up-item').trigger('click')
+    await w.findAll('.up-pending button').find((b) => b.text() === 'Refuser')!.trigger('click')
+    await flushPromises()
+    expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/admin/users/5')).toBe(true)
+    expect(w.text()).toContain('Aucune demande en attente')
+    w.unmount()
+  })
+
+  it('generates a password in the creation pop-over, shown to be passed on', async () => {
+    const w = await mountPanel()
+    await w.findAll('button').find((b) => b.text().includes('Créer un utilisateur'))!.trigger('click')
+    const field = w.find('.up-create .pf-input')
+    expect(field.attributes('type')).toBe('password')
+    await w.findAll('.up-create .pf-btn').find((b) => b.text() === 'Générer')!.trigger('click')
+    expect(field.attributes('type')).toBe('text')
+    expect((field.element as HTMLInputElement).value).toMatch(/^\S{4}(-\S{4}){3}$/)
     w.unmount()
   })
 })

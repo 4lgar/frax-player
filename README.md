@@ -54,10 +54,12 @@ Chaque set a deux portées, une pour l'**écoute** et une pour le **télécharge
 | --- | --- | --- | --- | --- |
 | Public (sans compte) | sets en écoute publique | — (réglette cachée) | sets en téléchargement public | — |
 | Utilisateur | sets en écoute publique ou « connectés » + sets ouverts à son compte | caviardée, et coupée pendant les sets qui ne lui sont pas ouverts | idem pour le téléchargement | — |
-| Modérateur | tout | entière | tout | Caviardages |
+| Modérateur | tout | entière | tout | Caviardages, Utilisateurs (validation des inscriptions) |
 | Admin | tout | entière | tout | Setlist & accès, Caviardages, Utilisateurs |
 
 C'est le **serveur** qui l'applique (`server/access.ts`) : hors des sets permis, la line est du silence ; l'ambiance aussi pendant les sets non permis (entre les sets, elle joue), ainsi que ses parties caviardées (à l'échantillon près, avec un fondu de 30 ms pris hors de la partie cachée), à l'écoute comme dans les exports. L'interface ne fait que s'adapter. Un droit de téléchargement donne aussi l'écoute.
+
+**Inscription** : depuis la montre (bouton « Compte », onglet « Créer un compte »), un visiteur choisit un identifiant et un mot de passe (bouton « Générer » pour en tirer un au hasard). Le compte naît **désactivé et en attente** : la validation est manuelle. Dans le portail, onglet « Utilisateurs » (pastille = nombre de demandes), le filtre « En attente » de la colonne de gauche les liste ; un modérateur ou un admin les **valide** (le compte peut se connecter, qui et quand sont notés) ou les **refuse** (le compte est supprimé). Les modérateurs voient les comptes mais ne modifient rien d'autre. Tant qu'il attend, une connexion avec le bon mot de passe répond « en attente de validation ». 5 inscriptions par adresse et par heure au plus.
 
 Le premier admin est créé au démarrage depuis `ADMIN_USERNAME` / `ADMIN_PASSWORD` quand la base n'a aucun admin actif ; ensuite, les comptes se gèrent dans le portail. Mots de passe : scrypt ; sessions : cookie httpOnly (30 jours), seul son SHA-256 est en base. 10 échecs de connexion par adresse en 15 min bloquent la suivante.
 
@@ -76,7 +78,7 @@ Schéma : `server/migrations/001_init.sql`. Les heures sont en `DATETIME(3)` UTC
 
 | Table | Contenu |
 | --- | --- |
-| `users` | identifiant, nom affiché, hash du mot de passe, `role` (`user` < `moderator` < `admin`), `disabled` |
+| `users` | identifiant, nom affiché, hash du mot de passe, `role` (`user` < `moderator` < `admin`), `disabled`, `pending` (inscription à valider), `approved_at` / `approved_by` |
 | `sessions` | SHA-256 du jeton du cookie, compte, expiration |
 | `sets` | nom, début, fin, couleur, `listen_scope` et `download_scope` (`private` < `members` < `public`, le téléchargement jamais plus large que l'écoute) |
 | `set_access` | (set, compte) → `can_listen`, `can_download` |
@@ -123,7 +125,7 @@ Temps en secondes depuis `START_DATE` (les entrées acceptent aussi des datetime
 | --- | --- |
 | `GET /api/config` | `{ startDate, utcOffsetMinutes, sampleRate, frames, duration, tracks: [{ name, frames, version }] }`. 503 si un fichier audio manque |
 | `GET /api/session` | `{ user: { id, username, displayName, role } \| null, tracks: [{ name, access: 'none'\|'partial'\|'full', key }] }` |
-| `POST /api/auth/login` | `{ username, password }` → la session, et le cookie `frax_session`. 401 si refusé, 429 après 10 échecs |
+| `POST /api/auth/login` | `{ username, password }` → la session, et le cookie `frax_session`. 401 si refusé, 403 si le compte attend sa validation, 429 après 10 échecs |
 | `POST /api/auth/logout` | Ferme la session |
 | `POST /api/account/password` | `{ current, password }` : le compte change son mot de passe |
 | `GET /api/setlist` | `[{ id, name, start, end, color?, canListen, canDownload }]`, triés : tous les sets, avec les droits de l'auditeur |
@@ -132,7 +134,11 @@ Temps en secondes depuis `START_DATE` (les entrées acceptent aussi des datetime
 | `GET /api/spectrum/:track?from=&to=&buckets=` | Modérateurs. `buckets` lignes de 33 octets (crête puis 32 bandes, 0–255 en dB ; en-tête `X-Spectrum-Bands`). 202 `{ status: 'pending', progress }` pendant l'analyse initiale |
 | `GET` / `PUT /api/admin/setlist` | Admins. `[{ id?, name, start, end, color?, listenScope, downloadScope, grants: [{ userId, listen, download }] }]` (portées : `private`, `members`, `public` ; les anciens `publicListen` / `publicDownload` sont encore acceptés) ; le `PUT` remplace toute la setlist (sans `id` = nouveau set, set absent = supprimé) |
 | `GET` / `PUT /api/admin/redactions` | Modérateurs. `[{ id?, start, end, note? }]`, même principe |
-| `GET` / `POST /api/admin/users`, `PATCH` / `DELETE /api/admin/users/:id` | Admins. Comptes `{ id, username, displayName, role, disabled, createdAt }` ; `POST` et `PATCH` prennent aussi `password` |
+| `POST /api/auth/signup` | `{ username, password }` → 201 `{ status: 'pending' }` : compte désactivé jusqu'à sa validation. 429 après 5 inscriptions par heure et par adresse |
+| `GET /api/admin/users` | Modérateurs. Comptes `{ id, username, displayName, role, disabled, pending, createdAt, approvedAt, approvedBy }` |
+| `POST /api/admin/users/:id/approve` | Modérateurs. Valide une inscription (400 si le compte n'est pas en attente) |
+| `POST /api/admin/users`, `PATCH /api/admin/users/:id` | Admins. Prennent aussi `password` ; activer (`disabled: false`) un compte en attente le valide |
+| `DELETE /api/admin/users/:id` | Admins : supprime un compte. Modérateurs : refuse une inscription en attente (seulement) |
 | `GET /*` | Le client (`dist/`) |
 
 ## Streaming

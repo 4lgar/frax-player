@@ -8,7 +8,7 @@ const SETS: AdminSet[] = [
   { id: 1, name: 'Mira', start: 0, end: 10, listenScope: 'public', downloadScope: 'public', grants: [] },
 ]
 const user = (id: number, username: string, role: UserRecord['role'] = 'user'): UserRecord => ({
-  id, username, displayName: null, role, disabled: false, createdAt: '2026-01-01T00:00:00Z',
+  id, username, displayName: null, role, disabled: false, pending: false, createdAt: '2026-01-01T00:00:00Z', approvedAt: null, approvedBy: null,
 })
 const USERS = [user(1, 'root', 'admin'), user(2, 'alice'), user(3, 'bob'), user(4, 'modo', 'moderator')]
 
