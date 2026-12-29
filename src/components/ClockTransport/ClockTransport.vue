@@ -625,6 +625,20 @@ defineExpose({ playIntro, seekTo, togglePlaying })
               {{ s.label }}
             </text>
           </g>
+          <!-- marks (comments…): 1px whatever the size, under the set arcs -->
+          <g class="ct-marks" :stroke="markColor">
+            <line
+              v-for="(m, i) in markLines"
+              :key="i"
+              :x1="m.x1"
+              :y1="m.y1"
+              :x2="m.x2"
+              :y2="m.y2"
+              stroke-width="1"
+              vector-effect="non-scaling-stroke"
+            />
+          </g>
+
           <path
             v-for="arc in artistArcs"
             :key="arc.artist.name + arc.artist.start"
@@ -640,20 +654,6 @@ defineExpose({ playIntro, seekTo, togglePlaying })
           >
             <title>{{ arc.artist.name }}</title>
           </path>
-
-          <!-- marks (comments…): 1px whatever the size -->
-          <g class="ct-marks" :stroke="markColor">
-            <line
-              v-for="(m, i) in markLines"
-              :key="i"
-              :x1="m.x1"
-              :y1="m.y1"
-              :x2="m.x2"
-              :y2="m.y2"
-              stroke-width="1"
-              vector-effect="non-scaling-stroke"
-            />
-          </g>
 
           <!-- face -->
           <line
